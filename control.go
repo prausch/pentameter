@@ -106,6 +106,12 @@ type CommandResponse struct {
 	Error   string `json:"error,omitempty"`
 }
 
+// responseStatusError is the "status" value of every failed CommandResponse.
+const responseStatusError = "error"
+
+// errBadToken is the message for a missing or wrong X-Auth-Token on either gated route.
+const errBadToken = "invalid or missing X-Auth-Token"
+
 // errNotConnected is returned when a command arrives while the IntelliCenter link is down.
 var errNotConnected = errors.New("not connected to IntelliCenter")
 
@@ -146,9 +152,8 @@ func (pm *PoolMonitor) resolveCircuit(ref string) (string, error) {
 	if _, ok := pm.circuitNames[ref]; ok {
 		return ref, nil
 	}
-	lower := strings.ToLower(ref)
 	for objName, name := range pm.circuitNames {
-		if strings.ToLower(name) == lower {
+		if strings.EqualFold(name, ref) {
 			return objName, nil
 		}
 	}
@@ -163,7 +168,7 @@ func (pm *PoolMonitor) registerScheduleObject(obj ObjectData) {
 		return
 	}
 	info := pm.scheduleObjects[obj.ObjName]
-	if v := obj.Params["SNAME"]; v != "" && v != "SNAME" {
+	if v := obj.Params[paramSName]; v != "" && v != paramSName {
 		info.Name = v
 	}
 	if v := obj.Params[paramScheduleStart]; v != "" && v != paramScheduleStart {
@@ -227,9 +232,8 @@ func (pm *PoolMonitor) resolveHeater(ref string) (string, error) {
 		if _, ok := pm.heaterObjects[ref]; ok {
 			return ref, nil
 		}
-		lower := strings.ToLower(ref)
 		for objName, name := range pm.heaterObjects {
-			if strings.ToLower(name) == lower {
+			if strings.EqualFold(name, ref) {
 				return objName, nil
 			}
 		}
@@ -308,7 +312,7 @@ func (pm *PoolMonitor) handleDebugParams(w http.ResponseWriter, r *http.Request)
 	}
 	if provided := r.Header.Get("X-Auth-Token"); len(provided) != len(token) || provided != token {
 		writeCommandResponse(w, http.StatusUnauthorized, CommandResponse{
-			Status: "error", Error: "invalid or missing X-Auth-Token",
+			Status: responseStatusError, Error: errBadToken,
 		})
 		return
 	}
@@ -316,7 +320,7 @@ func (pm *PoolMonitor) handleDebugParams(w http.ResponseWriter, r *http.Request)
 	objtyp := r.URL.Query().Get("objtyp")
 	if objtyp == "" {
 		writeCommandResponse(w, http.StatusBadRequest, CommandResponse{
-			Status: "error", Error: "objtyp is required (e.g. BODY, HEATER, CIRCUIT)",
+			Status: responseStatusError, Error: "objtyp is required (e.g. BODY, HEATER, CIRCUIT)",
 		})
 		return
 	}
@@ -340,7 +344,7 @@ func (pm *PoolMonitor) handleDebugParams(w http.ResponseWriter, r *http.Request)
 		if errors.Is(err, errNotConnected) {
 			status = http.StatusServiceUnavailable
 		}
-		writeCommandResponse(w, status, CommandResponse{Status: "error", Error: err.Error()})
+		writeCommandResponse(w, status, CommandResponse{Status: responseStatusError, Error: err.Error()})
 		return
 	}
 
@@ -354,10 +358,10 @@ func (pm *PoolMonitor) handleDebugParams(w http.ResponseWriter, r *http.Request)
 // heaters and circuits. The controller ignores keys an object does not have, so
 // over-asking is harmless and saves a round trip of guessing.
 var defaultDebugKeys = []string{
-	"SNAME", "OBJTYP", "SUBTYP", "STATUS", "MODE",
-	"TEMP", "LOTMP", "HITMP", "LSTTMP",
-	"HTMODE", "HTSRC", "HEATER", "BODY",
-	"COOL", "PRIM", "SEC", "ACT", "VOL", "MANUL", "LISTORD", "SHOMNU",
+	paramSName, paramObjTyp, paramSubTyp, paramStatus, paramMode,
+	paramTemp, paramLoTmp, paramHiTmp, "LSTTMP",
+	paramHTMode, paramHTSrc, paramHeater, paramBody,
+	"COOL", "PRIM", "SEC", paramAct, "VOL", "MANUL", paramListOrd, "SHOMNU",
 }
 
 // queryParams runs a GetParamList for one object type. The caller must hold connMu.
@@ -369,9 +373,9 @@ func (pm *PoolMonitor) queryParams(objtyp string, keys []string) (*IntelliCenter
 	messageID := fmt.Sprintf("debug-%d-%d", time.Now().Unix(), time.Now().Nanosecond()%nanosecondMod)
 	req := IntelliCenterRequest{
 		MessageID:  messageID,
-		Command:    "GetParamList",
+		Command:    cmdGetParamList,
 		Condition:  "OBJTYP=" + objtyp,
-		ObjectList: []ObjectQuery{{ObjName: "INCR", Keys: keys}},
+		ObjectList: []ObjectQuery{{ObjName: objNameAll, Keys: keys}},
 	}
 
 	pm.pendingRequests[messageID] = time.Now()
@@ -435,7 +439,7 @@ func (pm *PoolMonitor) applyCircuit(req *CommandRequest) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := pm.sendSetParamList(objName, map[string]string{"STATUS": state}); err != nil {
+	if err := pm.sendSetParamList(objName, map[string]string{paramStatus: state}); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("circuit %s (%s) -> %s", objName, pm.circuitNames[objName], state), nil
@@ -454,7 +458,7 @@ func (pm *PoolMonitor) applyHeat(req *CommandRequest) (string, error) {
 	// Heat is enabled by assigning a heater to the body and disabled by clearing that
 	// assignment — the heater object itself has no on/off of its own.
 	source := heatSourceOff
-	if state == "ON" {
+	if state == statusOn {
 		source, err = pm.resolveHeater(req.Heater)
 		if err != nil {
 			return "", err
@@ -468,7 +472,7 @@ func (pm *PoolMonitor) applyHeat(req *CommandRequest) (string, error) {
 	// specific parameter, not the command or the object. HTSRC is the reported
 	// heat source; HEATER is the assignment. Confirmed against the live controller
 	// via GET /debug/params?objtyp=BODY.
-	if err := pm.sendSetParamList(bodyObj, map[string]string{"HEATER": source}); err != nil {
+	if err := pm.sendSetParamList(bodyObj, map[string]string{paramHeater: source}); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("body %s heat -> %s (HEATER=%s)", bodyObj, strings.ToLower(state), source), nil
@@ -485,7 +489,7 @@ func (pm *PoolMonitor) applySetpoint(req *CommandRequest) (string, error) {
 	}
 
 	value := strconv.Itoa(int(setpoint))
-	if err := pm.sendSetParamList(bodyObj, map[string]string{"LOTMP": value}); err != nil {
+	if err := pm.sendSetParamList(bodyObj, map[string]string{paramLoTmp: value}); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("body %s setpoint -> %s°F (LOTMP)", bodyObj, value), nil
@@ -534,8 +538,8 @@ func (pm *PoolMonitor) applySchedule(req *CommandRequest) (string, error) {
 func normalizeOnOff(value, field string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "on", "1", trueString:
-		return "ON", nil
-	case "off", "0", "false":
+		return statusOn, nil
+	case stateOff, "0", "false":
 		return "OFF", nil
 	default:
 		return "", fmt.Errorf("%s must be on or off, got %q", field, value)
@@ -555,7 +559,7 @@ func (pm *PoolMonitor) handleCommand(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		writeCommandResponse(w, http.StatusMethodNotAllowed, CommandResponse{
-			Status: "error", Error: "POST required",
+			Status: responseStatusError, Error: "POST required",
 		})
 		return
 	}
@@ -565,7 +569,7 @@ func (pm *PoolMonitor) handleCommand(w http.ResponseWriter, r *http.Request) {
 	// be probed by timing the compare.
 	if provided := r.Header.Get("X-Auth-Token"); len(provided) != len(token) || provided != token {
 		writeCommandResponse(w, http.StatusUnauthorized, CommandResponse{
-			Status: "error", Error: "invalid or missing X-Auth-Token",
+			Status: responseStatusError, Error: errBadToken,
 		})
 		return
 	}
@@ -573,7 +577,7 @@ func (pm *PoolMonitor) handleCommand(w http.ResponseWriter, r *http.Request) {
 	var req CommandRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, commandBodyLimit)).Decode(&req); err != nil {
 		writeCommandResponse(w, http.StatusBadRequest, CommandResponse{
-			Status: "error", Error: fmt.Sprintf("invalid JSON body: %v", err),
+			Status: responseStatusError, Error: fmt.Sprintf("invalid JSON body: %v", err),
 		})
 		return
 	}
@@ -589,7 +593,7 @@ func (pm *PoolMonitor) handleCommand(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusServiceUnavailable
 		}
 		log.Printf("Command rejected: %v", err)
-		writeCommandResponse(w, status, CommandResponse{Status: "error", Error: err.Error()})
+		writeCommandResponse(w, status, CommandResponse{Status: responseStatusError, Error: err.Error()})
 		return
 	}
 

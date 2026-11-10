@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -295,7 +296,7 @@ func TestHandleCommandDisabledWithoutToken(t *testing.T) {
 	pm := newControlMonitor()
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/command", strings.NewReader(`{"circuit":"C0006","state":"off"}`))
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/command", strings.NewReader(`{"circuit":"C0006","state":"off"}`))
 	pm.handleCommand(rec, req)
 
 	// Control is opt-in: with no token configured the route must not exist at all, rather than
@@ -311,7 +312,7 @@ func TestHandleCommandRejectsBadToken(t *testing.T) {
 
 	for _, token := range []string{"", "wrong", "s3cre", "s3cretx"} {
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/command", strings.NewReader(`{"circuit":"C0006","state":"off"}`))
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/command", strings.NewReader(`{"circuit":"C0006","state":"off"}`))
 		if token != "" {
 			req.Header.Set("X-Auth-Token", token)
 		}
@@ -328,7 +329,7 @@ func TestHandleCommandRejectsNonPost(t *testing.T) {
 	pm := newControlMonitor()
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/command", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/command", http.NoBody)
 	req.Header.Set("X-Auth-Token", "s3cret")
 	pm.handleCommand(rec, req)
 
@@ -345,7 +346,7 @@ func TestHandleCommandRejectsBadJSON(t *testing.T) {
 	pm := newControlMonitor()
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/command", strings.NewReader(`{"circuit":`))
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/command", strings.NewReader(`{"circuit":`))
 	req.Header.Set("X-Auth-Token", "s3cret")
 	pm.handleCommand(rec, req)
 
@@ -362,7 +363,7 @@ func TestHandleCommandDisconnectedIsServiceUnavailable(t *testing.T) {
 	pm := newControlMonitor()
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/command", strings.NewReader(`{"circuit":"C0006","state":"off"}`))
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/command", strings.NewReader(`{"circuit":"C0006","state":"off"}`))
 	req.Header.Set("X-Auth-Token", "s3cret")
 	pm.handleCommand(rec, req)
 
@@ -384,7 +385,7 @@ func TestHandleCommandValidationErrorIsBadRequest(t *testing.T) {
 	pm := newControlMonitor()
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/command", strings.NewReader(`{"body":"pool","setpoint":200}`))
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/command", strings.NewReader(`{"body":"pool","setpoint":200}`))
 	req.Header.Set("X-Auth-Token", "s3cret")
 	pm.handleCommand(rec, req)
 
@@ -436,7 +437,7 @@ func TestHandleDebugParamsDisabledWithoutToken(t *testing.T) {
 	pm := newControlMonitor()
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/debug/params?objtyp=BODY", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/debug/params?objtyp=BODY", http.NoBody)
 	pm.handleDebugParams(rec, req)
 
 	// Read-only, but it discloses the full equipment layout — same gate as /command.
@@ -450,7 +451,7 @@ func TestHandleDebugParamsRequiresToken(t *testing.T) {
 	pm := newControlMonitor()
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/debug/params?objtyp=BODY", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/debug/params?objtyp=BODY", http.NoBody)
 	pm.handleDebugParams(rec, req)
 
 	if rec.Code != http.StatusUnauthorized {
@@ -463,7 +464,7 @@ func TestHandleDebugParamsRequiresObjtyp(t *testing.T) {
 	pm := newControlMonitor()
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/debug/params", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/debug/params", http.NoBody)
 	req.Header.Set("X-Auth-Token", "s3cret")
 	pm.handleDebugParams(rec, req)
 
@@ -477,7 +478,7 @@ func TestHandleDebugParamsDisconnected(t *testing.T) {
 	pm := newControlMonitor()
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/debug/params?objtyp=BODY", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/debug/params?objtyp=BODY", http.NoBody)
 	req.Header.Set("X-Auth-Token", "s3cret")
 	pm.handleDebugParams(rec, req)
 

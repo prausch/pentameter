@@ -96,6 +96,62 @@ const (
 	htModeHeatPumpCooling = 9
 )
 
+// IntelliCenter protocol strings that recur across requests and parsers.
+const (
+	cmdGetParamList   = "GetParamList"
+	objNameAll        = "INCR"  // enumerate every object matching the condition
+	objNameFreeze     = "_FEA2" // freeze-protection feature object
+	conditionCircuits = "OBJTYP=CIRCUIT"
+
+	paramSName  = "SNAME"
+	paramObjTyp = "OBJTYP"
+	paramAct    = "ACT"
+	paramHiTmp  = "HITMP"
+	paramGPM    = "GPM"
+	paramProbe  = "PROBE"
+	paramPHLo   = "PHLO"
+	paramPHHi   = "PHHI"
+	paramORPLo  = "ORPLO"
+	paramORPHi  = "ORPHI"
+	paramFlow   = "FLOW"
+
+	paramStatus  = "STATUS"
+	paramSubTyp  = "SUBTYP"
+	paramMode    = "MODE"
+	paramTemp    = "TEMP"
+	paramLoTmp   = "LOTMP"
+	paramHTMode  = "HTMODE"
+	paramHTSrc   = "HTSRC"
+	paramListOrd = "LISTORD"
+	paramPwr     = "PWR"
+	paramRPM     = "RPM"
+	paramSpeed   = "SPEED"
+	paramPHVal   = "PHVAL"
+	paramORPVal  = "ORPVAL"
+	paramSalt    = "SALT"
+	paramQuality = "QUALTY"
+	paramParent  = "PARENT"
+	paramUse     = "USE"
+
+	// Parameters that share a spelling with an object type. They are named separately so a
+	// parameter lookup does not read as a type comparison.
+	paramBody    = "BODY"
+	paramCircuit = "CIRCUIT"
+	paramHeater  = "HEATER"
+
+	// stateOff is the lowercase "off" used in log output and accepted from callers.
+	stateOff = "off"
+)
+
+// Prometheus label names shared by several metrics.
+const (
+	labelName   = "name"
+	labelID     = "id"
+	labelPump   = "pump"
+	labelHeater = "heater"
+	labelSubtyp = "subtyp"
+)
+
 // IntelliCenter API structures.
 type IntelliCenterRequest struct {
 	MessageID  string        `json:"messageID"`
@@ -132,7 +188,7 @@ var (
 			Name: "water_temperature_fahrenheit",
 			Help: "Current water temperature in Fahrenheit",
 		},
-		[]string{"body", "name"},
+		[]string{"body", labelName},
 	)
 
 	sensorTemperature = prometheus.NewGaugeVec(
@@ -140,7 +196,7 @@ var (
 			Name: "sensor_temperature_fahrenheit",
 			Help: "Current temperature sensor reading in Fahrenheit (sensor label: AIR=outdoor air, SOLAR=solar collector, POOL=pool water return)",
 		},
-		[]string{"sensor", "name"},
+		[]string{"sensor", labelName},
 	)
 
 	connectionFailure = prometheus.NewGauge(
@@ -162,7 +218,7 @@ var (
 			Name: "pump_rpm",
 			Help: "Current pump speed in revolutions per minute",
 		},
-		[]string{"pump", "name"},
+		[]string{labelPump, labelName},
 	)
 
 	pumpGPM = prometheus.NewGaugeVec(
@@ -170,7 +226,7 @@ var (
 			Name: "pump_gpm",
 			Help: "Current pump flow rate in gallons per minute",
 		},
-		[]string{"pump", "name"},
+		[]string{labelPump, labelName},
 	)
 
 	pumpWatts = prometheus.NewGaugeVec(
@@ -178,7 +234,7 @@ var (
 			Name: "pump_watts",
 			Help: "Current pump power consumption in watts",
 		},
-		[]string{"pump", "name"},
+		[]string{labelPump, labelName},
 	)
 
 	circuitStatus = prometheus.NewGaugeVec(
@@ -186,7 +242,7 @@ var (
 			Name: "circuit_status",
 			Help: "Circuit status (0=off, 1=on, 2=freeze protection active)",
 		},
-		[]string{"circuit", "name", "subtyp"},
+		[]string{"circuit", labelName, labelSubtyp},
 	)
 
 	thermalStatus = prometheus.NewGaugeVec(
@@ -196,7 +252,7 @@ var (
 				"(0=off, 1=heating, 2=idle, 3=cooling). Note: 'idle' is pentameter's interpretation " +
 				"of HTMODE=0+assigned heater, not an IntelliCenter native status.",
 		},
-		[]string{"heater", "name", "subtyp"},
+		[]string{labelHeater, labelName, labelSubtyp},
 	)
 
 	thermalLowSetpoint = prometheus.NewGaugeVec(
@@ -204,7 +260,7 @@ var (
 			Name: "thermal_low_setpoint_fahrenheit",
 			Help: "Heating target temperature in Fahrenheit (turn on heating when temp drops below this)",
 		},
-		[]string{"heater", "name", "subtyp"},
+		[]string{labelHeater, labelName, labelSubtyp},
 	)
 
 	thermalHighSetpoint = prometheus.NewGaugeVec(
@@ -212,7 +268,7 @@ var (
 			Name: "thermal_high_setpoint_fahrenheit",
 			Help: "Cooling target temperature in Fahrenheit (turn on cooling when temp rises above this)",
 		},
-		[]string{"heater", "name", "subtyp"},
+		[]string{labelHeater, labelName, labelSubtyp},
 	)
 
 	featureStatus = prometheus.NewGaugeVec(
@@ -220,7 +276,7 @@ var (
 			Name: "feature_status",
 			Help: "Feature status (0=off, 1=on, 2=freeze protection active)",
 		},
-		[]string{"feature", "name", "subtyp"},
+		[]string{"feature", labelName, labelSubtyp},
 	)
 
 	chemPH = prometheus.NewGaugeVec(
@@ -228,7 +284,7 @@ var (
 			Name: "chem_ph",
 			Help: "Current pH level from IntelliChem",
 		},
-		[]string{"id", "name"},
+		[]string{labelID, labelName},
 	)
 
 	chemORP = prometheus.NewGaugeVec(
@@ -236,7 +292,7 @@ var (
 			Name: "chem_orp_mv",
 			Help: "Current ORP level in millivolts from IntelliChem",
 		},
-		[]string{"id", "name"},
+		[]string{labelID, labelName},
 	)
 
 	chemSalt = prometheus.NewGaugeVec(
@@ -244,7 +300,7 @@ var (
 			Name: "chem_salt_ppm",
 			Help: "Current salt level in PPM from IntelliChem",
 		},
-		[]string{"id", "name"},
+		[]string{labelID, labelName},
 	)
 
 	chemQuality = prometheus.NewGaugeVec(
@@ -252,7 +308,7 @@ var (
 			Name: "chem_quality",
 			Help: "Pentair water balance index from IntelliChem",
 		},
-		[]string{"id", "name"},
+		[]string{labelID, labelName},
 	)
 
 	chemAlarm = prometheus.NewGaugeVec(
@@ -260,7 +316,7 @@ var (
 			Name: "chem_alarm",
 			Help: "IntelliChem alarm status (0=clear, 1=triggered)",
 		},
-		[]string{"id", "name", "alarm"},
+		[]string{labelID, labelName, "alarm"},
 	)
 
 	valvePosition = prometheus.NewGaugeVec(
@@ -268,7 +324,7 @@ var (
 			Name: "valve_position",
 			Help: "Valve position (0=A, 1=B)",
 		},
-		[]string{"id", "name"},
+		[]string{labelID, labelName},
 	)
 
 	scheduleEnabled = prometheus.NewGaugeVec(
@@ -276,7 +332,7 @@ var (
 			Name: "schedule_enabled",
 			Help: "Schedule enabled state (0=disabled, 1=enabled)",
 		},
-		[]string{"id", "name"},
+		[]string{labelID, labelName},
 	)
 )
 
@@ -632,22 +688,7 @@ func (pm *PoolMonitor) listenLoop(ctx context.Context) {
 			var rawMsg map[string]interface{}
 			if err := pm.conn.ReadJSON(&rawMsg); err != nil {
 				log.Printf("Connection error: %v", err)
-				if err := pm.EnsureConnected(ctx); err != nil {
-					log.Printf("Reconnection failed: %v", err)
-					time.Sleep(reconnectRetryDelay)
-				} else {
-					// Reconnected - reset state to get full report on next poll
-					pm.mu.Lock()
-					pm.initialPollDone = false
-					pm.previousState = nil
-					pm.initializeState()
-					log.Println("Reconnected - fetching full equipment state...")
-					if err := pm.GetAllEquipmentStatus(ctx); err != nil {
-						log.Printf("Warning: state fetch failed: %v", err)
-					}
-					pm.initialPollDone = true
-					pm.mu.Unlock()
-				}
+				pm.recoverListenConnection(ctx)
 				continue
 			}
 
@@ -659,6 +700,28 @@ func (pm *PoolMonitor) listenLoop(ctx context.Context) {
 			pm.mu.Unlock()
 		}
 	}
+}
+
+// recoverListenConnection reconnects after a read failure in listen mode and re-fetches the
+// full equipment state, so the next push is diffed against fresh data.
+func (pm *PoolMonitor) recoverListenConnection(ctx context.Context) {
+	if err := pm.EnsureConnected(ctx); err != nil {
+		log.Printf("Reconnection failed: %v", err)
+		time.Sleep(reconnectRetryDelay)
+		return
+	}
+
+	// Reconnected - reset state to get full report on next poll
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	pm.initialPollDone = false
+	pm.previousState = nil
+	pm.initializeState()
+	log.Println("Reconnected - fetching full equipment state...")
+	if err := pm.GetAllEquipmentStatus(ctx); err != nil {
+		log.Printf("Warning: state fetch failed: %v", err)
+	}
+	pm.initialPollDone = true
 }
 
 // outputRawJSON outputs the raw JSON message to the log with a prefix.
@@ -754,8 +817,8 @@ func (pm *PoolMonitor) convertToObjectData(objnam string, paramsRaw map[string]i
 // processPushObject routes a push notification to the appropriate handler.
 // Uses the same processing functions as polling mode, then logs a human-readable summary.
 func (pm *PoolMonitor) processPushObject(obj ObjectData) {
-	objType := obj.Params["OBJTYP"]
-	name := obj.Params["SNAME"]
+	objType := obj.Params[paramObjTyp]
+	name := obj.Params[paramSName]
 	if name == "" {
 		name = obj.ObjName
 	}
@@ -790,7 +853,7 @@ func (pm *PoolMonitor) handleBodyPush(obj ObjectData, name string) {
 		pm.referencedHeaters[k] = v
 	}
 	log.Printf("PUSH: %s temp=%s°F setpoint=%s°F htmode=%s status=%s",
-		name, obj.Params["TEMP"], obj.Params["SETPT"], obj.Params["HTMODE"], obj.Params["STATUS"])
+		name, obj.Params[paramTemp], obj.Params["SETPT"], obj.Params[paramHTMode], obj.Params[paramStatus])
 }
 
 func (pm *PoolMonitor) handlePumpPush(obj ObjectData, name string) {
@@ -798,27 +861,27 @@ func (pm *PoolMonitor) handlePumpPush(obj ObjectData, name string) {
 		log.Printf("PUSH: %s pump error: %v", name, err)
 	} else {
 		log.Printf("PUSH: %s rpm=%s gpm=%s watts=%s status=%s",
-			name, obj.Params["RPM"], obj.Params["GPM"], obj.Params["PWR"], obj.Params["STATUS"])
+			name, obj.Params[paramRPM], obj.Params[paramGPM], obj.Params[paramPwr], obj.Params[paramStatus])
 	}
 }
 
 func (pm *PoolMonitor) handleCircuitPush(obj ObjectData, name string) {
 	pm.processCircuitObject(obj)
-	log.Printf("PUSH: %s status=%s", name, obj.Params["STATUS"])
+	log.Printf("PUSH: %s status=%s", name, obj.Params[paramStatus])
 }
 
 func (pm *PoolMonitor) handleHeaterPush(obj ObjectData, name string) {
 	pm.processHeaterObject(obj)
-	log.Printf("PUSH: %s status=%s mode=%s", name, obj.Params["STATUS"], obj.Params["MODE"])
+	log.Printf("PUSH: %s status=%s mode=%s", name, obj.Params[paramStatus], obj.Params[paramMode])
 }
 
 func (pm *PoolMonitor) handleCircGrpPush(obj ObjectData) {
 	pm.trackCircGrp(obj)
 	// Log with resolved circuit group names
-	groupName := pm.resolveCircuitName(obj.Params["PARENT"])
-	circuitName := pm.resolveCircuitName(obj.Params["CIRCUIT"])
-	act := obj.Params["ACT"]
-	use := obj.Params["USE"]
+	groupName := pm.resolveCircuitName(obj.Params[paramParent])
+	circuitName := pm.resolveCircuitName(obj.Params[paramCircuit])
+	act := obj.Params[paramAct]
+	use := obj.Params[paramUse]
 	log.Printf("PUSH: CircGrp %s/%s act=%s use=%s",
 		groupName, circuitName, act, use)
 }
@@ -826,17 +889,17 @@ func (pm *PoolMonitor) handleCircGrpPush(obj ObjectData) {
 func (pm *PoolMonitor) handleChemPush(obj ObjectData, name string) {
 	pm.processIntelliChemObject(obj)
 	log.Printf("PUSH: IntelliChem %s: pH=%s ORP=%s salt=%s quality=%s",
-		name, obj.Params["PHVAL"], obj.Params["ORPVAL"], obj.Params["SALT"], obj.Params["QUALTY"])
+		name, obj.Params[paramPHVal], obj.Params[paramORPVal], obj.Params[paramSalt], obj.Params[paramQuality])
 }
 
 func (pm *PoolMonitor) handleValvePush(obj ObjectData, name string) {
 	pm.processValveObject(obj)
-	log.Printf("PUSH: valve %s position=%s", name, obj.Params["ACT"])
+	log.Printf("PUSH: valve %s position=%s", name, obj.Params[paramAct])
 }
 
 func (pm *PoolMonitor) handleSchedulePush(obj ObjectData, name string) {
 	pm.processScheduleObject(obj)
-	log.Printf("PUSH: schedule %s enabled=%s", name, obj.Params["ACT"])
+	log.Printf("PUSH: schedule %s enabled=%s", name, obj.Params[paramAct])
 }
 
 func (pm *PoolMonitor) handleUnknownPush(obj ObjectData) {
@@ -853,54 +916,26 @@ func (pm *PoolMonitor) GetAllEquipmentStatus(_ context.Context) error {
 		return fmt.Errorf("not connected to IntelliCenter")
 	}
 
-	// Get body temperatures
-	if err := pm.getBodyTemperatures(); err != nil {
-		return fmt.Errorf("failed to get body temperatures: %w", err)
+	// Order matters: freeze protection must be read before circuit status.
+	steps := []struct {
+		fetch func() error
+		what  string
+	}{
+		{pm.getBodyTemperatures, "body temperatures"},
+		{pm.getAirTemperature, "air temperature"},
+		{pm.getSensorTemperatures, "sensor temperatures"}, // solar collector, water return
+		{pm.getPumpData, "pump data"},
+		{pm.getFreezeProtectionStatus, "freeze protection status"},
+		{pm.getCircuitStatus, "circuit status"},
+		{pm.getThermalStatus, "thermal status"},
+		{pm.getIntelliChemData, "IntelliChem data"},
+		{pm.getValveData, "valve data"},
+		{pm.getScheduleData, "schedule data"},
 	}
-
-	// Get air temperature
-	if err := pm.getAirTemperature(); err != nil {
-		return fmt.Errorf("failed to get air temperature: %w", err)
-	}
-
-	// Get sensor temperatures (solar collector, water return)
-	if err := pm.getSensorTemperatures(); err != nil {
-		return fmt.Errorf("failed to get sensor temperatures: %w", err)
-	}
-
-	// Get pump data
-	if err := pm.getPumpData(); err != nil {
-		return fmt.Errorf("failed to get pump data: %w", err)
-	}
-
-	// Get freeze protection status (must be before circuit status)
-	if err := pm.getFreezeProtectionStatus(); err != nil {
-		return fmt.Errorf("failed to get freeze protection status: %w", err)
-	}
-
-	// Get circuit status
-	if err := pm.getCircuitStatus(); err != nil {
-		return fmt.Errorf("failed to get circuit status: %w", err)
-	}
-
-	// Get thermal equipment status
-	if err := pm.getThermalStatus(); err != nil {
-		return fmt.Errorf("failed to get thermal status: %w", err)
-	}
-
-	// Get IntelliChem data
-	if err := pm.getIntelliChemData(); err != nil {
-		return fmt.Errorf("failed to get IntelliChem data: %w", err)
-	}
-
-	// Get valve positions
-	if err := pm.getValveData(); err != nil {
-		return fmt.Errorf("failed to get valve data: %w", err)
-	}
-
-	// Get schedule states
-	if err := pm.getScheduleData(); err != nil {
-		return fmt.Errorf("failed to get schedule data: %w", err)
+	for _, step := range steps {
+		if err := step.fetch(); err != nil {
+			return fmt.Errorf("failed to get %s: %w", step.what, err)
+		}
 	}
 
 	// In listen mode, query circuit groups and ALL objects to discover unknown equipment
@@ -944,12 +979,12 @@ func (pm *PoolMonitor) requestBodyTemperatures() (*IntelliCenterResponse, error)
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
+		Command:   cmdGetParamList,
 		Condition: "OBJTYP=BODY",
 		ObjectList: []ObjectQuery{
 			{
-				ObjName: "INCR",
-				Keys:    []string{"SNAME", "STATUS", "TEMP", "SUBTYP", "HTMODE", "HTSRC", "LOTMP", "HITMP"},
+				ObjName: objNameAll,
+				Keys:    []string{paramSName, paramStatus, paramTemp, paramSubTyp, paramHTMode, paramHTSrc, paramLoTmp, paramHiTmp},
 			},
 		},
 	}
@@ -981,14 +1016,14 @@ func (pm *PoolMonitor) requestBodyTemperatures() (*IntelliCenterResponse, error)
 }
 
 func (pm *PoolMonitor) processBodyObject(obj ObjectData, referencedHeaters map[string]BodyHeaterInfo) {
-	name := obj.Params["SNAME"]
-	tempStr := obj.Params["TEMP"]
-	subtype := obj.Params["SUBTYP"]
-	status := obj.Params["STATUS"]
-	htmodeStr := obj.Params["HTMODE"]
-	htsrc := obj.Params["HTSRC"]
-	lotmpStr := obj.Params["LOTMP"]
-	hitmpStr := obj.Params["HITMP"]
+	name := obj.Params[paramSName]
+	tempStr := obj.Params[paramTemp]
+	subtype := obj.Params[paramSubTyp]
+	status := obj.Params[paramStatus]
+	htmodeStr := obj.Params[paramHTMode]
+	htsrc := obj.Params[paramHTSrc]
+	lotmpStr := obj.Params[paramLoTmp]
+	hitmpStr := obj.Params[paramHiTmp]
 
 	// Record the body objnam unconditionally. processHeaterAssignment below only records a
 	// body when a heater is currently assigned to it (HTSRC != "00000"), so relying on
@@ -1075,12 +1110,12 @@ func (pm *PoolMonitor) getAirTemperature() error {
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
+		Command:   cmdGetParamList,
 		Condition: "",
 		ObjectList: []ObjectQuery{
 			{
 				ObjName: "_A135",
-				Keys:    []string{"SNAME", "STATUS", "PROBE", "SUBTYP"},
+				Keys:    []string{paramSName, paramStatus, paramProbe, paramSubTyp},
 			},
 		},
 	}
@@ -1110,10 +1145,10 @@ func (pm *PoolMonitor) getAirTemperature() error {
 
 	// Update Prometheus metrics
 	for _, obj := range resp.ObjectList {
-		name := obj.Params["SNAME"]
-		tempStr := obj.Params["PROBE"]
-		subtype := obj.Params["SUBTYP"]
-		status := obj.Params["STATUS"]
+		name := obj.Params[paramSName]
+		tempStr := obj.Params[paramProbe]
+		subtype := obj.Params[paramSubTyp]
+		status := obj.Params[paramStatus]
 
 		if tempStr != "" && name != "" {
 			tempFahrenheit, err := strconv.ParseFloat(tempStr, 64)
@@ -1137,16 +1172,16 @@ func (pm *PoolMonitor) getSensorTemperatures() error {
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
+		Command:   cmdGetParamList,
 		Condition: "",
 		ObjectList: []ObjectQuery{
 			{
 				ObjName: "SSS11",
-				Keys:    []string{"SNAME", "STATUS", "PROBE", "SUBTYP"},
+				Keys:    []string{paramSName, paramStatus, paramProbe, paramSubTyp},
 			},
 			{
 				ObjName: "SSW11",
-				Keys:    []string{"SNAME", "STATUS", "PROBE", "SUBTYP"},
+				Keys:    []string{paramSName, paramStatus, paramProbe, paramSubTyp},
 			},
 		},
 	}
@@ -1171,10 +1206,10 @@ func (pm *PoolMonitor) getSensorTemperatures() error {
 	}
 
 	for _, obj := range resp.ObjectList {
-		name := obj.Params["SNAME"]
-		tempStr := obj.Params["PROBE"]
-		subtype := obj.Params["SUBTYP"]
-		status := obj.Params["STATUS"]
+		name := obj.Params[paramSName]
+		tempStr := obj.Params[paramProbe]
+		subtype := obj.Params[paramSubTyp]
+		status := obj.Params[paramStatus]
 
 		if tempStr != "" && name != "" {
 			tempFahrenheit, err := strconv.ParseFloat(tempStr, 64)
@@ -1194,12 +1229,12 @@ func (pm *PoolMonitor) getSensorTemperatures() error {
 
 // chemAlarmMap maps IntelliCenter alarm param names to friendly metric labels.
 var chemAlarmMap = map[string]string{
-	"PHLO":  "ph_low",
-	"PHHI":  "ph_high",
-	"ORPLO": "orp_low",
-	"ORPHI": "orp_high",
-	"FLOW":  "flow",
-	"PROBE": "probe",
+	paramPHLo:  "ph_low",
+	paramPHHi:  "ph_high",
+	paramORPLo: "orp_low",
+	paramORPHi: "orp_high",
+	paramFlow:  "flow",
+	paramProbe: "probe",
 }
 
 func (pm *PoolMonitor) getIntelliChemData() error {
@@ -1207,12 +1242,15 @@ func (pm *PoolMonitor) getIntelliChemData() error {
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
+		Command:   cmdGetParamList,
 		Condition: "OBJTYP=CHEM",
 		ObjectList: []ObjectQuery{
 			{
-				ObjName: "INCR",
-				Keys:    []string{"SNAME", "STATUS", "PHVAL", "ORPVAL", "SALT", "QUALTY", "PHLO", "PHHI", "ORPLO", "ORPHI", "FLOW", "PROBE"},
+				ObjName: objNameAll,
+				Keys: []string{
+					paramSName, paramStatus, paramPHVal, paramORPVal, paramSalt, paramQuality,
+					paramPHLo, paramPHHi, paramORPLo, paramORPHi, paramFlow, paramProbe,
+				},
 			},
 		},
 	}
@@ -1245,36 +1283,23 @@ func (pm *PoolMonitor) getIntelliChemData() error {
 }
 
 func (pm *PoolMonitor) processIntelliChemObject(obj ObjectData) {
-	name := obj.Params["SNAME"]
+	name := obj.Params[paramSName]
 	if name == "" {
 		name = obj.ObjName
 	}
 
-	phStr := obj.Params["PHVAL"]
-	if phStr != "" {
-		if v, err := strconv.ParseFloat(phStr, 64); err == nil {
-			chemPH.WithLabelValues(obj.ObjName, name).Set(v)
-		}
+	readings := []struct {
+		gauge *prometheus.GaugeVec
+		param string
+	}{
+		{chemPH, paramPHVal},
+		{chemORP, paramORPVal},
+		{chemSalt, paramSalt},
+		{chemQuality, paramQuality},
 	}
-
-	orpStr := obj.Params["ORPVAL"]
-	if orpStr != "" {
-		if v, err := strconv.ParseFloat(orpStr, 64); err == nil {
-			chemORP.WithLabelValues(obj.ObjName, name).Set(v)
-		}
-	}
-
-	saltStr := obj.Params["SALT"]
-	if saltStr != "" {
-		if v, err := strconv.ParseFloat(saltStr, 64); err == nil {
-			chemSalt.WithLabelValues(obj.ObjName, name).Set(v)
-		}
-	}
-
-	qualityStr := obj.Params["QUALTY"]
-	if qualityStr != "" {
-		if v, err := strconv.ParseFloat(qualityStr, 64); err == nil {
-			chemQuality.WithLabelValues(obj.ObjName, name).Set(v)
+	for _, reading := range readings {
+		if v, err := strconv.ParseFloat(obj.Params[reading.param], 64); err == nil {
+			reading.gauge.WithLabelValues(obj.ObjName, name).Set(v)
 		}
 	}
 
@@ -1285,14 +1310,14 @@ func (pm *PoolMonitor) processIntelliChemObject(obj ObjectData) {
 			continue
 		}
 		v := 0.0
-		if valStr == "1" || strings.EqualFold(valStr, "ON") || strings.EqualFold(valStr, "TRUE") {
+		if valStr == "1" || strings.EqualFold(valStr, statusOn) || strings.EqualFold(valStr, "TRUE") {
 			v = 1.0
 		}
 		chemAlarm.WithLabelValues(obj.ObjName, name, label).Set(v)
 	}
 
 	pm.logIfNotListeningf("Updated IntelliChem %s (%s): pH=%s ORP=%s salt=%s quality=%s",
-		name, obj.ObjName, obj.Params["PHVAL"], obj.Params["ORPVAL"], obj.Params["SALT"], obj.Params["QUALTY"])
+		name, obj.ObjName, obj.Params[paramPHVal], obj.Params[paramORPVal], obj.Params[paramSalt], obj.Params[paramQuality])
 }
 
 func (pm *PoolMonitor) getValveData() error {
@@ -1300,12 +1325,12 @@ func (pm *PoolMonitor) getValveData() error {
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
+		Command:   cmdGetParamList,
 		Condition: "OBJTYP=VALVE",
 		ObjectList: []ObjectQuery{
 			{
-				ObjName: "INCR",
-				Keys:    []string{"SNAME", "ACT", "STATUS"},
+				ObjName: objNameAll,
+				Keys:    []string{paramSName, paramAct, paramStatus},
 			},
 		},
 	}
@@ -1337,23 +1362,24 @@ func (pm *PoolMonitor) getValveData() error {
 }
 
 func (pm *PoolMonitor) processValveObject(obj ObjectData) {
-	name := obj.Params["SNAME"]
+	name := obj.Params[paramSName]
 	if name == "" {
 		name = obj.ObjName
 	}
 
-	act := obj.Params["ACT"]
+	act := obj.Params[paramAct]
 	if act == "" {
 		return
 	}
 
 	// Map ACT values: "A"→0, "B"→1, numeric strings pass through
 	pos := 0.0
-	if act == "A" {
+	switch act {
+	case "A":
 		pos = 0.0
-	} else if act == "B" {
+	case "B":
 		pos = 1.0
-	} else {
+	default:
 		if v, err := strconv.ParseFloat(act, 64); err == nil {
 			pos = v
 		}
@@ -1368,12 +1394,12 @@ func (pm *PoolMonitor) getScheduleData() error {
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
+		Command:   cmdGetParamList,
 		Condition: "OBJTYP=SCHED",
 		ObjectList: []ObjectQuery{
 			{
-				ObjName: "INCR",
-				Keys:    []string{"SNAME", "ACT", "STATUS", paramScheduleStart, paramScheduleStop},
+				ObjName: objNameAll,
+				Keys:    []string{paramSName, paramAct, paramStatus, paramScheduleStart, paramScheduleStop},
 			},
 		},
 	}
@@ -1405,20 +1431,20 @@ func (pm *PoolMonitor) getScheduleData() error {
 }
 
 func (pm *PoolMonitor) processScheduleObject(obj ObjectData) {
-	name := obj.Params["SNAME"]
+	name := obj.Params[paramSName]
 	if name == "" {
 		name = obj.ObjName
 	}
 
 	pm.registerScheduleObject(obj)
 
-	act := obj.Params["ACT"]
+	act := obj.Params[paramAct]
 	if act == "" {
 		return
 	}
 
 	enabled := 0.0
-	if act == "1" || strings.EqualFold(act, "ON") || strings.EqualFold(act, "TRUE") {
+	if act == "1" || strings.EqualFold(act, statusOn) || strings.EqualFold(act, "TRUE") {
 		enabled = 1.0
 	}
 
@@ -1449,12 +1475,12 @@ func (pm *PoolMonitor) getFreezeProtectionStatus() error {
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
-		Condition: "OBJTYP=CIRCUIT",
+		Command:   cmdGetParamList,
+		Condition: conditionCircuits,
 		ObjectList: []ObjectQuery{
 			{
-				ObjName: "_FEA2",
-				Keys:    []string{"SNAME", "STATUS"},
+				ObjName: objNameFreeze,
+				Keys:    []string{paramSName, paramStatus},
 			},
 		},
 	}
@@ -1482,7 +1508,7 @@ func (pm *PoolMonitor) getFreezeProtectionStatus() error {
 	// Check _FEA2 status to determine if freeze protection is active
 	pm.freezeProtectionActive = false
 	for _, obj := range resp.ObjectList {
-		if obj.ObjName == "_FEA2" && obj.Params["STATUS"] == statusOn {
+		if obj.ObjName == objNameFreeze && obj.Params[paramStatus] == statusOn {
 			pm.freezeProtectionActive = true
 			pm.logIfNotListeningf("Freeze protection is ACTIVE")
 			break
@@ -1543,12 +1569,12 @@ func (pm *PoolMonitor) requestCircuitData() (*IntelliCenterResponse, error) {
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
-		Condition: "OBJTYP=CIRCUIT",
+		Command:   cmdGetParamList,
+		Condition: conditionCircuits,
 		ObjectList: []ObjectQuery{
 			{
-				ObjName: "INCR",
-				Keys:    []string{"SNAME", "STATUS", "OBJTYP", "SUBTYP", "FREEZE"},
+				ObjName: objNameAll,
+				Keys:    []string{paramSName, paramStatus, paramObjTyp, paramSubTyp, "FREEZE"},
 			},
 		},
 	}
@@ -1577,9 +1603,9 @@ func (pm *PoolMonitor) requestCircuitData() (*IntelliCenterResponse, error) {
 }
 
 func (pm *PoolMonitor) processCircuitObject(obj ObjectData) {
-	name := obj.Params["SNAME"]
-	status := obj.Params["STATUS"]
-	subtype := obj.Params["SUBTYP"]
+	name := obj.Params[paramSName]
+	status := obj.Params[paramStatus]
+	subtype := obj.Params[paramSubTyp]
 	freezeEnabled := obj.Params["FREEZE"] == statusOn
 
 	if name == "" || status == "" {
@@ -1732,12 +1758,12 @@ func (pm *PoolMonitor) getThermalStatus() error {
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
+		Command:   cmdGetParamList,
 		Condition: "OBJTYP=HEATER",
 		ObjectList: []ObjectQuery{
 			{
-				ObjName: "INCR",
-				Keys:    []string{"SNAME", "STATUS", "SUBTYP", "OBJTYP"},
+				ObjName: objNameAll,
+				Keys:    []string{paramSName, paramStatus, paramSubTyp, paramObjTyp},
 			},
 		},
 	}
@@ -1776,12 +1802,12 @@ func (pm *PoolMonitor) getCircuitGroups() error {
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
+		Command:   cmdGetParamList,
 		Condition: "OBJTYP=CIRCGRP",
 		ObjectList: []ObjectQuery{
 			{
-				ObjName: "INCR",
-				Keys:    []string{"OBJTYP", "PARENT", "CIRCUIT", "ACT", "USE", "DLY", "LISTORD", "STATIC"},
+				ObjName: objNameAll,
+				Keys:    []string{paramObjTyp, paramParent, paramCircuit, paramAct, paramUse, "DLY", paramListOrd, "STATIC"},
 			},
 		},
 	}
@@ -1814,9 +1840,9 @@ func (pm *PoolMonitor) getCircuitGroups() error {
 }
 
 func (pm *PoolMonitor) processHeaterObject(obj ObjectData) {
-	name := obj.Params["SNAME"]
-	subtype := obj.Params["SUBTYP"]
-	status := obj.Params["STATUS"]
+	name := obj.Params[paramSName]
+	subtype := obj.Params[paramSubTyp]
+	status := obj.Params[paramStatus]
 
 	if name == "" || subtype == "" {
 		return
@@ -1917,7 +1943,7 @@ func (pm *PoolMonitor) calculateHeaterStatusFromName(heaterName, status string) 
 func (pm *PoolMonitor) getStatusDescription(status int) string {
 	switch status {
 	case 0:
-		return "off"
+		return stateOff
 	case 1:
 		return "heating"
 	case thermalStatusIdle:
@@ -1935,16 +1961,16 @@ func (pm *PoolMonitor) requestPumpData() (*IntelliCenterResponse, time.Duration,
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
+		Command:   cmdGetParamList,
 		Condition: "OBJTYP=PUMP",
 		ObjectList: []ObjectQuery{
 			{
-				ObjName: "INCR",
-				Keys:    []string{"SNAME", "STATUS", "RPM", "PWR", "GPM", "SPEED"},
+				ObjName: objNameAll,
+				Keys:    []string{paramSName, paramStatus, paramRPM, paramPwr, paramGPM, paramSpeed},
 			},
 			{
 				ObjName: "PMP02",
-				Keys:    []string{"SNAME", "STATUS", "RPM", "PWR", "GPM", "SPEED", "OBJTYP"},
+				Keys:    []string{paramSName, paramStatus, paramRPM, paramPwr, paramGPM, paramSpeed, paramObjTyp},
 			},
 		},
 	}
@@ -1974,11 +2000,11 @@ func (pm *PoolMonitor) requestPumpData() (*IntelliCenterResponse, time.Duration,
 }
 
 func (pm *PoolMonitor) processPumpObject(obj ObjectData, responseTime time.Duration) error {
-	name := obj.Params["SNAME"]
-	rpmStr := obj.Params["RPM"]
-	gpmStr := obj.Params["GPM"]
-	wattsStr := obj.Params["PWR"]
-	status := obj.Params["STATUS"]
+	name := obj.Params[paramSName]
+	rpmStr := obj.Params[paramRPM]
+	gpmStr := obj.Params[paramGPM]
+	wattsStr := obj.Params[paramPwr]
+	status := obj.Params[paramStatus]
 
 	if name == "" {
 		return nil
@@ -2456,10 +2482,10 @@ func (pm *PoolMonitor) trackCircGrp(obj ObjectData) {
 
 	objName := obj.ObjName
 	newState := CircGrpState{
-		Active:  obj.Params["ACT"],
-		Use:     obj.Params["USE"],
-		Circuit: obj.Params["CIRCUIT"],
-		Parent:  obj.Params["PARENT"],
+		Active:  obj.Params[paramAct],
+		Use:     obj.Params[paramUse],
+		Circuit: obj.Params[paramCircuit],
+		Parent:  obj.Params[paramParent],
 	}
 
 	prevState, exists := pm.previousState.CircGrps[objName]
@@ -2514,12 +2540,12 @@ func (pm *PoolMonitor) getAllObjects() error {
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
+		Command:   cmdGetParamList,
 		Condition: "", // No filter - get everything
 		ObjectList: []ObjectQuery{
 			{
-				ObjName: "INCR",
-				Keys:    []string{"SNAME", "STATUS", "OBJTYP", "SUBTYP"},
+				ObjName: objNameAll,
+				Keys:    []string{paramSName, paramStatus, paramObjTyp, paramSubTyp},
 			},
 		},
 	}
@@ -2557,14 +2583,14 @@ func (pm *PoolMonitor) trackUnknownEquipment(obj ObjectData) {
 		return
 	}
 
-	objType := obj.Params["OBJTYP"]
-	name := obj.Params["SNAME"]
-	status := obj.Params["STATUS"]
-	subtype := obj.Params["SUBTYP"]
+	objType := obj.Params[paramObjTyp]
+	name := obj.Params[paramSName]
+	status := obj.Params[paramStatus]
+	subtype := obj.Params[paramSubTyp]
 
 	// Skip if already handled by specific equipment types
 	switch objType {
-	case "BODY", "PUMP", "CIRCUIT", "HEATER", "CIRCGRP":
+	case objTypeBody, objTypePump, objTypeCircuit, objTypeHeater, objTypeCircGrp:
 		return // Already tracked by specific handlers
 	case "":
 		return // No object type, skip
