@@ -92,6 +92,12 @@ type scheduleInfo struct {
 // to a sunrise- or sunset-relative one (SRIS/SSET).
 const scheduleModeAbsolute = "ABSTIM"
 
+// Schedule parameter names for the two ends of a window's mode.
+const (
+	paramScheduleStart = "START"
+	paramScheduleStop  = "STOP"
+)
+
 // CommandResponse is returned for both success and failure so a client can always parse one
 // shape.
 type CommandResponse struct {
@@ -160,10 +166,10 @@ func (pm *PoolMonitor) registerScheduleObject(obj ObjectData) {
 	if v := obj.Params["SNAME"]; v != "" && v != "SNAME" {
 		info.Name = v
 	}
-	if v := obj.Params["START"]; v != "" && v != "START" {
+	if v := obj.Params[paramScheduleStart]; v != "" && v != paramScheduleStart {
 		info.StartMode = v
 	}
-	if v := obj.Params["STOP"]; v != "" && v != "STOP" {
+	if v := obj.Params[paramScheduleStop]; v != "" && v != paramScheduleStop {
 		info.StopMode = v
 	}
 	pm.scheduleObjects[obj.ObjName] = info

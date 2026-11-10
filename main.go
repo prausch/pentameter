@@ -1373,7 +1373,7 @@ func (pm *PoolMonitor) getScheduleData() error {
 		ObjectList: []ObjectQuery{
 			{
 				ObjName: "INCR",
-				Keys:    []string{"SNAME", "ACT", "STATUS", "START", "STOP"},
+				Keys:    []string{"SNAME", "ACT", "STATUS", paramScheduleStart, paramScheduleStop},
 			},
 		},
 	}
