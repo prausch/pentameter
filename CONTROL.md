@@ -42,6 +42,7 @@ network boundary is doing most of the work.
 | Switch a circuit | `{"circuit": "C0006", "state": "off"}` | circuit `STATUS` |
 | Enable/disable heat | `{"body": "pool", "heat": "on"}` | body `HEATER` (see below — **not** `HTSRC`) |
 | Set heat setpoint | `{"body": "pool", "setpoint": 82}` | body `LOTMP` |
+| Set a schedule's window | `{"schedule": "SCH00", "start": "08:00", "stop": "12:00"}` | schedule `TIME` + `TIMOUT` |
 
 `circuit` accepts either the objnam (`C0006`) or the friendly name pentameter
 already tracks for metric labels (`Pool Light`), case-insensitively. `body`
@@ -67,6 +68,23 @@ With a single installed heater you can omit the target. With more than one, the
 request is rejected rather than guessed — pass `{"heater": "Solar Heater"}` (or
 its objnam) to disambiguate. Picking whichever heater a map happened to iterate
 first would actuate the wrong equipment.
+
+### Schedule windows
+
+`schedule` accepts the objnam (`SCH00`) or the schedule's name, case-insensitively. A
+name shared by more than one schedule is rejected as ambiguous — use the objnam.
+
+`start` and `stop` are 24-hour `HH:MM` and **both are required**, with `stop` after
+`start`. The whole window is written in one `SetParamList` (`TIME=08,00,00`,
+`TIMOUT=12,00,00`), so a schedule is never left half-updated. Days, circuit and every
+other schedule parameter are untouched.
+
+Only fixed-time schedules can be rewritten. `TIME`/`TIMOUT` are clock times only when the
+schedule's `START`/`STOP` are both `ABSTIM`; a sunrise- or sunset-relative schedule
+(`SRIS`/`SSET`, e.g. the pool light) is refused.
+
+Read the current window with
+`GET /debug/params?objtyp=SCHED&keys=SNAME,START,STOP,TIME,TIMOUT`.
 
 ### Setpoint bounds
 

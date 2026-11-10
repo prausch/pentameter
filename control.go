@@ -66,6 +66,7 @@ type IntelliCenterSetRequest struct {
 //	{"circuit": "Pool Light", "state": "on"} — same, resolved by name
 //	{"body": "pool", "heat": "on"}          — assign/clear the body's heat source
 //	{"body": "pool", "setpoint": 82}        — set the body's heat setpoint (LOTMP)
+//	{"schedule": "SCH00", "start": "08:00", "stop": "12:00"} — set a schedule's daily window
 type CommandRequest struct {
 	Setpoint *float64 `json:"setpoint,omitempty"`
 	Circuit  string   `json:"circuit,omitempty"`
@@ -73,7 +74,23 @@ type CommandRequest struct {
 	Body     string   `json:"body,omitempty"`
 	Heat     string   `json:"heat,omitempty"`
 	Heater   string   `json:"heater,omitempty"`
+	Schedule string   `json:"schedule,omitempty"`
+	Start    string   `json:"start,omitempty"`
+	Stop     string   `json:"stop,omitempty"`
 }
+
+// scheduleInfo is what the control path needs to know about a schedule: its name, for
+// resolution, and whether each end of its window is a fixed clock time. Only fixed
+// ("ABSTIM") ends may be rewritten — see applySchedule.
+type scheduleInfo struct {
+	Name      string
+	StartMode string
+	StopMode  string
+}
+
+// scheduleModeAbsolute is IntelliCenter's START/STOP value for a fixed clock time, as opposed
+// to a sunrise- or sunset-relative one (SRIS/SSET).
+const scheduleModeAbsolute = "ABSTIM"
 
 // CommandResponse is returned for both success and failure so a client can always parse one
 // shape.
@@ -130,6 +147,70 @@ func (pm *PoolMonitor) resolveCircuit(ref string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("unknown circuit %q", ref)
+}
+
+// registerScheduleObject records a schedule's name and start/stop modes. Called for polls and
+// pushes alike; a push carries only the params that changed, so each field is updated only when
+// present. A param the object lacks is echoed back as its own name, which is treated as absent.
+func (pm *PoolMonitor) registerScheduleObject(obj ObjectData) {
+	if obj.ObjName == "" {
+		return
+	}
+	info := pm.scheduleObjects[obj.ObjName]
+	if v := obj.Params["SNAME"]; v != "" && v != "SNAME" {
+		info.Name = v
+	}
+	if v := obj.Params["START"]; v != "" && v != "START" {
+		info.StartMode = v
+	}
+	if v := obj.Params["STOP"]; v != "" && v != "STOP" {
+		info.StopMode = v
+	}
+	pm.scheduleObjects[obj.ObjName] = info
+}
+
+// resolveSchedule maps a caller-supplied schedule reference to an objnam. Schedule names are
+// not unique by construction (IntelliCenter names a schedule after its circuit, and a circuit
+// can have several), so a name that matches more than one schedule is rejected, not guessed.
+func (pm *PoolMonitor) resolveSchedule(ref string) (string, error) {
+	if ref == "" {
+		return "", errors.New("schedule is required")
+	}
+	upper := strings.ToUpper(ref)
+	if _, ok := pm.scheduleObjects[upper]; ok {
+		return upper, nil
+	}
+	var matches []string
+	for objName, info := range pm.scheduleObjects {
+		if strings.EqualFold(info.Name, ref) {
+			matches = append(matches, objName)
+		}
+	}
+	slices.Sort(matches)
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("unknown schedule %q (known: %s)", ref, strings.Join(sortedKeys(pm.scheduleObjects), ", "))
+	case 1:
+		return matches[0], nil
+	}
+	return "", fmt.Errorf("schedule name %q is ambiguous (%s) — use the objnam", ref, strings.Join(matches, ", "))
+}
+
+// parseClock parses a 24-hour "HH:MM" and returns it as minutes past midnight.
+func parseClock(value, field string) (int, error) {
+	parsed, err := time.Parse("15:04", strings.TrimSpace(value))
+	if err != nil {
+		return 0, fmt.Errorf("%s must be 24-hour HH:MM, got %q", field, value)
+	}
+	return parsed.Hour()*minutesPerHour + parsed.Minute(), nil
+}
+
+// minutesPerHour names the conversion factor used for schedule clock times.
+const minutesPerHour = 60
+
+// formatScheduleTime renders minutes past midnight in IntelliCenter's "HH,MM,SS" form.
+func formatScheduleTime(minutes int) string {
+	return fmt.Sprintf("%02d,%02d,00", minutes/minutesPerHour, minutes%minutesPerHour)
 }
 
 // resolveHeater picks the heater objnam to assign when enabling heat. With a single installed
@@ -315,10 +396,13 @@ func (pm *PoolMonitor) applyCommand(req *CommandRequest) (string, error) {
 	if req.Setpoint != nil {
 		actions++
 	}
+	if req.Schedule != "" {
+		actions++
+	}
 
 	switch actions {
 	case 0:
-		return "", errors.New(`no action given: expected one of "circuit"+"state", "heat", or "setpoint"`)
+		return "", errors.New(`no action given: expected one of "circuit"+"state", "heat", "setpoint", or "schedule"+"start"+"stop"`)
 	case 1:
 	default:
 		return "", errors.New("give exactly one action per request")
@@ -329,6 +413,8 @@ func (pm *PoolMonitor) applyCommand(req *CommandRequest) (string, error) {
 		return pm.applyCircuit(req)
 	case req.Heat != "":
 		return pm.applyHeat(req)
+	case req.Schedule != "":
+		return pm.applySchedule(req)
 	default:
 		return pm.applySetpoint(req)
 	}
@@ -397,6 +483,44 @@ func (pm *PoolMonitor) applySetpoint(req *CommandRequest) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("body %s setpoint -> %s°F (LOTMP)", bodyObj, value), nil
+}
+
+// applySchedule rewrites a schedule's daily window (TIME and TIMOUT). Both ends are required:
+// a caller that states the whole window cannot leave the schedule in a half-updated state, and
+// the stop-after-start check needs both. Days, circuit and everything else are left alone.
+func (pm *PoolMonitor) applySchedule(req *CommandRequest) (string, error) {
+	if req.Start == "" || req.Stop == "" {
+		return "", errors.New(`schedule needs both "start" and "stop" (24-hour HH:MM)`)
+	}
+	start, err := parseClock(req.Start, "start")
+	if err != nil {
+		return "", err
+	}
+	stop, err := parseClock(req.Stop, "stop")
+	if err != nil {
+		return "", err
+	}
+	if stop <= start {
+		return "", fmt.Errorf("stop %s must be after start %s (overnight windows are not supported)", req.Stop, req.Start)
+	}
+	objName, err := pm.resolveSchedule(req.Schedule)
+	if err != nil {
+		return "", err
+	}
+
+	// TIME/TIMOUT are only clock times when START/STOP say ABSTIM. On a sunrise/sunset-relative
+	// schedule the same fields mean something else, so refuse unless both ends are known fixed.
+	info := pm.scheduleObjects[objName]
+	if info.StartMode != scheduleModeAbsolute || info.StopMode != scheduleModeAbsolute {
+		return "", fmt.Errorf("schedule %s is not a fixed-time schedule (START=%q STOP=%q) — refusing to rewrite it",
+			objName, info.StartMode, info.StopMode)
+	}
+
+	params := map[string]string{"TIME": formatScheduleTime(start), "TIMOUT": formatScheduleTime(stop)}
+	if err := pm.sendSetParamList(objName, params); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("schedule %s (%s) -> %s-%s", objName, info.Name, req.Start, req.Stop), nil
 }
 
 // normalizeOnOff accepts the spellings a driver or a curl one-liner is likely to send and

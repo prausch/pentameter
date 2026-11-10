@@ -17,6 +17,9 @@ func newControlMonitor() *PoolMonitor {
 	pm.circuitNames["C0005"] = "Pool Light"
 	pm.circuitNames["C0006"] = "Pool"
 	pm.heaterObjects["H0001"] = "Solar Heater"
+	pm.scheduleObjects["SCH00"] = scheduleInfo{Name: "Pool", StartMode: "ABSTIM", StopMode: "ABSTIM"}
+	pm.scheduleObjects["SCH01"] = scheduleInfo{Name: "Cleaner", StartMode: "ABSTIM", StopMode: "ABSTIM"}
+	pm.scheduleObjects["SCH02"] = scheduleInfo{Name: "Pool Light", StartMode: "SSET", StopMode: "ABSTIM"}
 	return pm
 }
 
@@ -192,6 +195,51 @@ func TestApplyCommandValidation(t *testing.T) {
 			name:    "setpoint too high",
 			req:     &CommandRequest{Body: "pool", Setpoint: setpoint(140)},
 			wantErr: "out of range",
+		},
+		{
+			name:    "schedule without stop",
+			req:     &CommandRequest{Schedule: "SCH00", Start: "08:00"},
+			wantErr: "needs both",
+		},
+		{
+			name:    "schedule with malformed time",
+			req:     &CommandRequest{Schedule: "SCH00", Start: "8am", Stop: "12:00"},
+			wantErr: "start must be 24-hour HH:MM",
+		},
+		{
+			name:    "schedule with out-of-range time",
+			req:     &CommandRequest{Schedule: "SCH00", Start: "08:00", Stop: "24:30"},
+			wantErr: "stop must be 24-hour HH:MM",
+		},
+		{
+			name:    "schedule stop before start",
+			req:     &CommandRequest{Schedule: "SCH00", Start: "12:00", Stop: "08:00"},
+			wantErr: "must be after start",
+		},
+		{
+			name:    "unknown schedule",
+			req:     &CommandRequest{Schedule: "SCH09", Start: "08:00", Stop: "12:00"},
+			wantErr: "unknown schedule",
+		},
+		{
+			name:    "sunset-relative schedule is refused",
+			req:     &CommandRequest{Schedule: "Pool Light", Start: "17:00", Stop: "22:30"},
+			wantErr: "not a fixed-time schedule",
+		},
+		{
+			name:    "schedule plus another action",
+			req:     &CommandRequest{Schedule: "SCH00", Start: "08:00", Stop: "12:00", Circuit: "C0006", State: "on"},
+			wantErr: "exactly one action",
+		},
+		{
+			name:     "valid schedule reaches the wire",
+			req:      &CommandRequest{Schedule: "SCH00", Start: "08:00", Stop: "12:00"},
+			reachesW: true,
+		},
+		{
+			name:     "valid schedule by name reaches the wire",
+			req:      &CommandRequest{Schedule: "cleaner", Start: "09:30", Stop: "10:30"},
+			reachesW: true,
 		},
 		{
 			name:     "valid circuit reaches the wire",
@@ -435,5 +483,40 @@ func TestHandleDebugParamsDisconnected(t *testing.T) {
 
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
+	}
+}
+
+func TestRegisterScheduleObjectMergesPartialPushes(t *testing.T) {
+	pm := NewPoolMonitor("test", "6680", false)
+	pm.registerScheduleObject(ObjectData{ObjName: "SCH00", Params: map[string]string{
+		"SNAME": "Pool", "START": "ABSTIM", "STOP": "ABSTIM",
+	}})
+	// A push carries only what changed; it must not erase what a poll established. An echoed
+	// param name ("STOP": "STOP") means the object lacks it and is equally not a value.
+	pm.registerScheduleObject(ObjectData{ObjName: "SCH00", Params: map[string]string{"ACT": "ON", "STOP": "STOP"}})
+
+	want := scheduleInfo{Name: "Pool", StartMode: "ABSTIM", StopMode: "ABSTIM"}
+	if got := pm.scheduleObjects["SCH00"]; got != want {
+		t.Errorf("scheduleObjects[SCH00] = %+v, want %+v", got, want)
+	}
+}
+
+func TestResolveScheduleAmbiguousName(t *testing.T) {
+	pm := newControlMonitor()
+	pm.scheduleObjects["SCH03"] = scheduleInfo{Name: "Pool", StartMode: "ABSTIM", StopMode: "ABSTIM"}
+
+	if _, err := pm.resolveSchedule("pool"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Errorf("expected an ambiguity error, got %v", err)
+	}
+	if got, err := pm.resolveSchedule("sch03"); err != nil || got != "SCH03" {
+		t.Errorf("resolveSchedule(sch03) = %q, %v; want SCH03", got, err)
+	}
+}
+
+func TestFormatScheduleTime(t *testing.T) {
+	for minutes, want := range map[int]string{0: "00,00,00", 480: "08,00,00", 720: "12,00,00", 1410: "23,30,00"} {
+		if got := formatScheduleTime(minutes); got != want {
+			t.Errorf("formatScheduleTime(%d) = %q, want %q", minutes, got, want)
+		}
 	}
 }

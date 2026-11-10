@@ -292,6 +292,7 @@ type PoolMonitor struct {
 	circuitNames        map[string]string         // Track circuit/group objnam -> SNAME for display
 	bodyObjects         map[string]string         // Track body lookup key (lowercased SNAME and SUBTYP) -> objnam, for control
 	heaterObjects       map[string]string         // Track heater objnam -> SNAME, for control
+	scheduleObjects     map[string]scheduleInfo   // Track schedule objnam -> name and start/stop modes, for control
 	activeCircuitKeys   map[string]bool           // Track active circuit metric keys for stale cleanup
 	activeFeatureKeys   map[string]bool           // Track active feature metric keys for stale cleanup
 	previousState       *EquipmentState           // Previous state for change detection
@@ -378,6 +379,7 @@ func NewPoolMonitor(intelliCenterIP, intelliCenterPort string, listenMode bool) 
 		circuitNames:           make(map[string]string),
 		bodyObjects:            make(map[string]string),
 		heaterObjects:          make(map[string]string),
+		scheduleObjects:        make(map[string]scheduleInfo),
 		activeCircuitKeys:      make(map[string]bool),
 		activeFeatureKeys:      make(map[string]bool),
 		previousState:          nil,
@@ -1371,7 +1373,7 @@ func (pm *PoolMonitor) getScheduleData() error {
 		ObjectList: []ObjectQuery{
 			{
 				ObjName: "INCR",
-				Keys:    []string{"SNAME", "ACT", "STATUS"},
+				Keys:    []string{"SNAME", "ACT", "STATUS", "START", "STOP"},
 			},
 		},
 	}
@@ -1407,6 +1409,8 @@ func (pm *PoolMonitor) processScheduleObject(obj ObjectData) {
 	if name == "" {
 		name = obj.ObjName
 	}
+
+	pm.registerScheduleObject(obj)
 
 	act := obj.Params["ACT"]
 	if act == "" {
