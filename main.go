@@ -86,14 +86,24 @@ const (
 	reconnectRetryDelay = 5 * time.Second
 
 	// Thermal status constants.
-	thermalStatusOff      = 0
-	thermalStatusHeating  = 1
-	thermalStatusIdle     = 2
-	thermalStatusCooling  = 3
-	htModeOff             = 0
-	htModeHeating         = 1
-	htModeHeatPumpHeating = 4
-	htModeHeatPumpCooling = 9
+	thermalStatusOff     = 0
+	thermalStatusHeating = 1
+	thermalStatusIdle    = 2
+	thermalStatusCooling = 3
+	// IntelliCenter BODY HTMODE is the body's live heat status, not the selected heat mode
+	// (that is MODE). Values follow nodejs-poolController's IntelliCenter heatStatus map:
+	// 0 off, 1-8 a heat source is heating, 9-10 a heat source is cooling.
+	htModeOff           = 0
+	htModeHeater        = 1 // gas heater
+	htModeSolar         = 2 // solar heating; the only mode a solar-only system reports
+	htModeHeatPump      = 3
+	htModeUltraTemp     = 4
+	htModeHybrid        = 5
+	htModeMasterTemp    = 6
+	htModeMaxETherm     = 7
+	htModeETI250        = 8
+	htModeUltraTempCool = 9
+	htModeSolarCool     = 10
 )
 
 // IntelliCenter API structures.
@@ -127,6 +137,16 @@ var (
 		prometheus.GaugeOpts{
 			Name: "water_temperature_fahrenheit",
 			Help: "Current water temperature in Fahrenheit",
+		},
+		[]string{"body", "name"},
+	)
+
+	bodyHeatStatus = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "body_heat_status",
+			Help: "Raw IntelliCenter BODY HTMODE: the body's live heat status (0=off, 1=heater, " +
+				"2=solar, 3=heat pump, 4=UltraTemp, 5=hybrid, 6=MasterTemp, 7=Max-E-Therm, 8=ETI250, " +
+				"9=UltraTemp cooling, 10=solar cooling). thermal_status is derived from it.",
 		},
 		[]string{"body", "name"},
 	)
@@ -190,7 +210,8 @@ var (
 			Name: "thermal_status",
 			Help: "Thermal equipment operational status derived from IntelliCenter HTMODE+HTSRC " +
 				"(0=off, 1=heating, 2=idle, 3=cooling). Note: 'idle' is pentameter's interpretation " +
-				"of HTMODE=0+assigned heater, not an IntelliCenter native status.",
+				"of HTMODE=0+assigned heater, not an IntelliCenter native status. A heater no body " +
+				"has assigned (HTSRC) is always 0.",
 		},
 		[]string{"heater", "name", "subtyp"},
 	)
@@ -975,7 +996,7 @@ func (pm *PoolMonitor) processBodyObject(obj ObjectData, referencedHeaters map[s
 	hitmpStr := obj.Params["HITMP"]
 
 	pm.processBodyTemperature(name, tempStr, subtype, status, obj)
-	pm.processBodyHeatingStatus(name, htmodeStr, obj.ObjName)
+	pm.processBodyHeatingStatus(name, subtype, htmodeStr, obj.ObjName)
 	pm.processHeaterAssignment(name, tempStr, htmodeStr, htsrc, lotmpStr, hitmpStr, obj.ObjName, referencedHeaters)
 }
 
@@ -1005,7 +1026,7 @@ func (pm *PoolMonitor) processBodyTemperature(name, tempStr, subtype, status str
 	pm.logIfNotListeningf("Updated temperature: %s (%s) = %.1f°F (Status: %s)", name, subtype, tempFahrenheit, status)
 }
 
-func (pm *PoolMonitor) processBodyHeatingStatus(name, htmodeStr, objName string) {
+func (pm *PoolMonitor) processBodyHeatingStatus(name, subtype, htmodeStr, objName string) {
 	if htmodeStr == "" || name == "" {
 		return
 	}
@@ -1016,9 +1037,13 @@ func (pm *PoolMonitor) processBodyHeatingStatus(name, htmodeStr, objName string)
 		return
 	}
 
-	// HTMODE >= 1 means heater is on (1=actively heating, 2=on but not heating)
-	pm.bodyHeatingStatus[strings.ToLower(name)] = htmode >= 1
-	pm.logIfNotListeningf("Updated body heating status: %s (%s) HTMODE=%d [%v]", name, objName, htmode, htmode >= 1)
+	bodyHeatStatus.WithLabelValues(subtype, name).Set(float64(htmode))
+
+	// HTMODE is the live heat status: any nonzero value means a heat source is running
+	// (heating or cooling) for this body. See the htMode constants.
+	active := htmode != htModeOff
+	pm.bodyHeatingStatus[strings.ToLower(name)] = active
+	pm.logIfNotListeningf("Updated body heating status: %s (%s) HTMODE=%d [%v]", name, objName, htmode, active)
 }
 
 func (pm *PoolMonitor) processHeaterAssignment(
@@ -1809,10 +1834,12 @@ func (pm *PoolMonitor) processHeaterObject(obj ObjectData) {
 		statusDescription = fmt.Sprintf("%s (Body: %s, HTMODE: %d)",
 			pm.getStatusDescription(heaterStatusValue), bodyInfo.BodyName, bodyInfo.HTMode)
 	} else {
-		// For non-referenced heaters, determine status by name matching with body heating status
-		heaterStatusValue = pm.calculateHeaterStatusFromName(name, status)
-		statusDescription = fmt.Sprintf("%s (Non-referenced, inferred from body status)",
-			pm.getStatusDescription(heaterStatusValue))
+		// No body has this heater as its heat source (HTSRC), so it cannot be heating. The
+		// heater object's own STATUS=ON only means the equipment is enabled: reading it as
+		// "heating" reported phantom heating whenever heat was switched off on a body.
+		heaterStatusValue = thermalStatusOff
+		statusDescription = fmt.Sprintf("%s (not assigned to a body, status %s)",
+			pm.getStatusDescription(heaterStatusValue), status)
 	}
 
 	// Update Prometheus metric
@@ -1852,38 +1879,15 @@ func (pm *PoolMonitor) calculateHeaterStatus(bodyInfo *BodyHeaterInfo, _ string)
 			return thermalStatusIdle // Idle (heater assigned, temperature within setpoints)
 		}
 		return thermalStatusOff // Off (temperature outside setpoints, heater not needed)
-	case htModeHeating:
-		return thermalStatusHeating // Heating (traditional gas heater)
-	case htModeHeatPumpHeating:
-		return thermalStatusHeating // Heating (heat pump heating mode)
-	case htModeHeatPumpCooling:
-		return thermalStatusCooling // Cooling (heat pump cooling mode)
+	case htModeHeater, htModeSolar, htModeHeatPump, htModeUltraTemp, htModeHybrid,
+		htModeMasterTemp, htModeMaxETherm, htModeETI250:
+		return thermalStatusHeating
+	case htModeUltraTempCool, htModeSolarCool:
+		return thermalStatusCooling
 	default:
-		return thermalStatusOff // Unknown mode, treat as off
+		log.Printf("Unknown HTMODE %d for body %s, reporting heater as off", bodyInfo.HTMode, bodyInfo.BodyName)
+		return thermalStatusOff
 	}
-}
-
-func (pm *PoolMonitor) calculateHeaterStatusFromName(heaterName, status string) int {
-	// For non-referenced heaters, try to match with body heating status
-	// Look for body names that might be associated with this heater
-	heaterNameLower := strings.ToLower(heaterName)
-
-	// Check if any body is currently heating and matches this heater's name
-	for bodyName, isHeating := range pm.bodyHeatingStatus {
-		if strings.Contains(heaterNameLower, bodyName) || strings.Contains(bodyName, heaterNameLower) {
-			if isHeating {
-				return thermalStatusHeating // Heating
-			}
-			return thermalStatusOff // Off
-		}
-	}
-
-	// If no body match found, use the heater's own status if available
-	if status == statusOn {
-		return thermalStatusHeating // Heating
-	}
-
-	return thermalStatusOff // Off
 }
 
 func (pm *PoolMonitor) getStatusDescription(status int) string {
@@ -2705,6 +2709,7 @@ func logStartupMessage(cfg *appConfig) {
 func createPrometheusRegistry() *prometheus.Registry {
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(poolTemperature)
+	registry.MustRegister(bodyHeatStatus)
 	registry.MustRegister(sensorTemperature)
 	registry.MustRegister(connectionFailure)
 	registry.MustRegister(lastRefreshTimestamp)
