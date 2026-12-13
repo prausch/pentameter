@@ -200,8 +200,8 @@ The following tools are automatically installed with latest versions:
 
 **Build & Clean**: `build`, `build-static`, `clean`, `deps`
 **Testing**: `test`, `test-race`, `bench`
-**Quality Suites**: `dev` (build + quality), `quality` (CI-friendly warnings), `quality-strict` (enforced), `quality-enhanced` (includes race + bench), `quality-comprehensive` (maximum linter coverage)
-**Individual Quality Tools**: `fmt`, `check-fmt`, `lint`, `lint-enhanced`, `cyclo`, `vet`, `ineffassign`, `misspell`, `govulncheck`, `gocritic`, `gosec`, `staticcheck`
+**Quality Suites**: `dev` (build + quality), `quality` (CI-friendly warnings), `quality-strict` (enforced), `quality-enhanced` (adds gofumpt format check, race + bench)
+**Individual Quality Tools**: `fmt`, `check-fmt`, `gofumpt`, `check-gofumpt`, `lint`, `vet`, `govulncheck`, `betteralign`, `fieldalignment`, `goleak`, `go-licenses`. `lint` is golangci-lint and covers gosec, staticcheck, gocritic, gocyclo, ineffassign, misspell and the rest of `.golangci.yml`; `gofumpt`/`check-gofumpt` use `golangci-lint fmt` with the formatters there.
 **Dependency Management**: `modcheck`, `modverify`, `depcount`, `depoutdated`
 **Docker**: `docker-build` (nuclear by default), `docker-build-stack`, `compose-up`, `compose-down`, `compose-logs`, `compose-logs-once`
 
@@ -209,8 +209,7 @@ The following tools are automatically installed with latest versions:
 
 1. **`quality`** - Core checks with warnings (CI-friendly)
 2. **`quality-strict`** - All checks must pass (release builds)  
-3. **`quality-enhanced`** - Includes race detection, benchmarks, and staticcheck
-4. **`quality-comprehensive`** - Maximum linter coverage with enhanced analysis
+3. **`quality-enhanced`** - Adds the gofumpt/goimports format check, race detection and benchmarks
 
 ### Lint and Test Commands
 

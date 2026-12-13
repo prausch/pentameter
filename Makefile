@@ -33,7 +33,7 @@ command -v $(1) >/dev/null 2>&1 || { \
 }
 endef
 
-.PHONY: all build build-static build-macos-binaries package-macos-binaries generate-macos-checksums update-homebrew-formula clean deps test test-race bench docker-build docker-build-stack docker-flush lint lint-enhanced fmt check-fmt gofumpt check-gofumpt cyclo staticcheck vet ineffassign misspell govulncheck modcheck gocritic gosec betteralign fieldalignment goleak go-licenses modverify depcount depoutdated dev help quality quality-strict quality-enhanced quality-comprehensive compose-up compose-down compose-logs compose-logs-once docker-tag docker-push docker-push-single docker-manifest docker-release release
+.PHONY: all build build-static build-macos-binaries package-macos-binaries generate-macos-checksums update-homebrew-formula clean deps test test-race bench docker-build docker-build-stack docker-flush lint fmt check-fmt gofumpt check-gofumpt vet govulncheck modcheck betteralign fieldalignment goleak go-licenses modverify depcount depoutdated dev help quality quality-strict quality-enhanced compose-up compose-down compose-logs compose-logs-once docker-tag docker-push docker-push-single docker-manifest docker-release release
 
 # Default target - show help
 all: help
@@ -117,50 +117,28 @@ fmt:
 check-fmt:
 	@test -z "$(shell gofmt -l .)" || (echo "Code is not formatted. Run 'make fmt' to fix." && exit 1)
 
-# Format code with gofumpt (stricter than gofmt)
+# golangci-lint runs the linters (gosec, staticcheck, gocritic, gocyclo,
+# ineffassign, misspell, ...) and formatters (gofmt, gofumpt, goimports)
+# enabled in .golangci.yml, so they need no separate install or target.
+
+# Format code with the formatters in .golangci.yml (gofmt, gofumpt, goimports)
 gofumpt:
-	@$(call ensure_tool,gofumpt,gofumpt,mvdan.cc/gofumpt)
-	export PATH=$$PATH:$$(go env GOPATH)/bin && gofumpt -l -w .
+	@$(call ensure_tool,golangci-lint,golangci-lint,github.com/golangci/golangci-lint/v2/cmd/golangci-lint)
+	export PATH=$$PATH:$$(go env GOPATH)/bin && golangci-lint fmt
 
-# Check if code is formatted with gofumpt
+# Check if code is formatted with the formatters in .golangci.yml
 check-gofumpt:
-	@$(call ensure_tool,gofumpt,gofumpt,mvdan.cc/gofumpt)
-	@export PATH=$$PATH:$$(go env GOPATH)/bin && test -z "$$(gofumpt -l .)" || (echo "Code is not formatted with gofumpt. Run 'make gofumpt' to fix." && exit 1)
+	@$(call ensure_tool,golangci-lint,golangci-lint,github.com/golangci/golangci-lint/v2/cmd/golangci-lint)
+	@export PATH=$$PATH:$$(go env GOPATH)/bin && golangci-lint fmt --diff || (echo "Code is not formatted. Run 'make gofumpt' to fix." && exit 1)
 
-# Run linter
+# Run linter (every linter enabled in .golangci.yml)
 lint:
 	@$(call ensure_tool,golangci-lint,golangci-lint,github.com/golangci/golangci-lint/v2/cmd/golangci-lint)
 	export PATH=$$PATH:$$(go env GOPATH)/bin && golangci-lint run
 
-# Run enhanced linter with comprehensive analysis
-lint-enhanced:
-	@$(call ensure_tool,golangci-lint,golangci-lint,github.com/golangci/golangci-lint/v2/cmd/golangci-lint)
-	export PATH=$$PATH:$$(go env GOPATH)/bin && golangci-lint run \
-		--enable=asasalint,asciicheck,bidichk,bodyclose,containedctx,contextcheck,cyclop,decorder,dogsled,dupl,durationcheck,errcheck,errchkjson,errname,errorlint,exhaustive,copyloopvar,forbidigo,forcetypeassert,funlen,ginkgolinter,gocheckcompilerdirectives,gochecknoinits,gocognit,goconst,gocritic,gocyclo,godot,godox,gofmt,gofumpt,goheader,goimports,mnd,gomoddirectives,gomodguard,goprintffuncname,gosec,gosimple,gosmopolitan,govet,grouper,ineffassign,interfacebloat,lll,loggercheck,maintidx,makezero,misspell,nakedret,nestif,nilerr,nilnil,noctx,nolintlint,nonamedreturns,nosprintfhostport,prealloc,predeclared,promlinter,reassign,revive,rowserrcheck,sqlclosecheck,staticcheck,stylecheck,tagalign,usetesting,testableexamples,testpackage,thelper,tparallel,typecheck,unconvert,unparam,unused,usestdlibvars,varnamelen,wastedassign,whitespace,wrapcheck,zerologlint
-
-# Check cyclomatic complexity
-cyclo:
-	@$(call ensure_tool,gocyclo,,github.com/fzipp/gocyclo/cmd/gocyclo)
-	export PATH=$$PATH:$$(go env GOPATH)/bin && gocyclo -over 15 .
-
-# Run standalone staticcheck
-staticcheck:
-	@$(call ensure_tool,staticcheck,staticcheck,honnef.co/go/tools/cmd/staticcheck)
-	export PATH=$$PATH:$$(go env GOPATH)/bin && staticcheck ./...
-
 # Run go vet
 vet:
 	$(GOCMD) vet ./...
-
-# Check for ineffectual assignments
-ineffassign:
-	@$(call ensure_tool,ineffassign,,github.com/gordonklaus/ineffassign)
-	export PATH=$$PATH:$$(go env GOPATH)/bin && ineffassign ./...
-
-# Check for misspellings
-misspell:
-	@$(call ensure_tool,misspell,,github.com/client9/misspell/cmd/misspell)
-	export PATH=$$PATH:$$(go env GOPATH)/bin && misspell -error .
 
 # Check for security vulnerabilities
 govulncheck:
@@ -202,16 +180,6 @@ depoutdated:
 		echo "⚠️  Some dependencies have updates available. Run 'go get -u' to update."; \
 	}
 
-# Run go-critic for additional static analysis
-gocritic:
-	@$(call ensure_tool,gocritic,go-critic,github.com/go-critic/go-critic/cmd/gocritic)
-	export PATH=$$PATH:$$(go env GOPATH)/bin && gocritic check ./...
-
-# Run gosec for security analysis
-gosec:
-	@$(call ensure_tool,gosec,gosec,github.com/securego/gosec/v2/cmd/gosec)
-	export PATH=$$PATH:$$(go env GOPATH)/bin && gosec ./...
-
 # Run betteralign for struct field alignment optimization
 betteralign:
 	@$(call ensure_tool,betteralign,,github.com/dkorunic/betteralign/cmd/betteralign)
@@ -241,20 +209,10 @@ dev: build quality
 quality: check-fmt test
 	@echo "Running go vet..."
 	@$(MAKE) vet || echo "⚠️  Go vet found issues (see above)"
-	@echo "Running linter..."
+	@echo "Running linter (includes gosec, staticcheck, gocritic, gocyclo, ineffassign, misspell)..."
 	@$(MAKE) lint || echo "⚠️  Linter found issues (see above)"
-	@echo "Running complexity check..."
-	@$(MAKE) cyclo || echo "⚠️  High complexity functions found (see above)"
-	@echo "Running ineffectual assignment check..."
-	@$(MAKE) ineffassign || echo "⚠️  Ineffectual assignments found (see above)"
-	@echo "Running misspelling check..."
-	@$(MAKE) misspell || echo "⚠️  Misspellings found (see above)"
 	@echo "Running vulnerability check..."
 	@$(MAKE) govulncheck || echo "⚠️  Security vulnerabilities found (see above)"
-	@echo "Running go-critic check..."
-	@$(MAKE) gocritic || echo "⚠️  Go-critic found issues (see above)"
-	@echo "Running security analysis..."
-	@$(MAKE) gosec || echo "⚠️  Security issues found (see above)"
 	@echo "Running module dependency check..."
 	@$(MAKE) modcheck || echo "⚠️  Module dependencies need updating (see above)"
 	@echo "Running module verification..."
@@ -270,16 +228,12 @@ quality: check-fmt test
 	@echo "✓ Core quality checks completed!"
 
 # Run quality checks with strict enforcement
-quality-strict: check-fmt vet lint cyclo ineffassign misspell govulncheck gocritic gosec betteralign fieldalignment goleak go-licenses modcheck modverify depcount depoutdated test
+quality-strict: check-fmt vet lint govulncheck betteralign fieldalignment goleak go-licenses modcheck modverify depcount depoutdated test
 	@echo "✓ All quality checks passed with strict enforcement!"
 
-# Run enhanced quality checks (includes race detection, benchmarks, and standalone staticcheck)
-quality-enhanced: check-gofumpt vet lint cyclo ineffassign misspell govulncheck gocritic gosec betteralign fieldalignment goleak go-licenses modcheck modverify depcount depoutdated staticcheck test test-race bench
+# Run enhanced quality checks (adds the gofumpt/goimports format check, race detection and benchmarks)
+quality-enhanced: check-gofumpt vet lint govulncheck betteralign fieldalignment goleak go-licenses modcheck modverify depcount depoutdated test test-race bench
 	@echo "✓ All enhanced quality checks passed!"
-
-# Run comprehensive quality checks with maximum linter coverage
-quality-comprehensive: check-gofumpt vet lint-enhanced cyclo ineffassign misspell govulncheck gocritic gosec betteralign fieldalignment goleak go-licenses modcheck modverify depcount depoutdated staticcheck test test-race bench
-	@echo "✓ All comprehensive quality checks passed!"
 
 # Download dependencies
 deps:
@@ -415,28 +369,21 @@ help:
 	@echo "  dev          - Build and run quality checks (build + quality)"
 	@echo "  quality      - Core checks with warnings (CI-friendly)"
 	@echo "  quality-strict - All checks must pass (release builds)"
-	@echo "  quality-enhanced - Includes race detection, benchmarks, and staticcheck"
-	@echo "  quality-comprehensive - Maximum linter coverage with enhanced analysis"
+	@echo "  quality-enhanced - Adds gofumpt/goimports format check, race detection and benchmarks"
 	@echo ""
 	@echo "Individual Quality Tools:"
 	@echo "  fmt          - Format code with gofmt"
 	@echo "  check-fmt    - Check if code is properly formatted"
-	@echo "  gofumpt      - Format code with gofumpt (stricter than gofmt)"
-	@echo "  check-gofumpt - Check if code is formatted with gofumpt"
-	@echo "  lint         - Run golangci-lint"
-	@echo "  lint-enhanced - Run enhanced linter with comprehensive analysis"
-	@echo "  cyclo        - Check cyclomatic complexity with gocyclo"
+	@echo "  gofumpt      - Format code with golangci-lint fmt (gofmt, gofumpt, goimports)"
+	@echo "  check-gofumpt - Check formatting with golangci-lint fmt --diff"
+	@echo "  lint         - Run golangci-lint (gosec, staticcheck, gocritic, gocyclo, ineffassign,"
+	@echo "                 misspell and the other linters in .golangci.yml)"
 	@echo "  vet          - Run go vet for suspicious constructs"
-	@echo "  ineffassign  - Check for ineffectual assignments"
-	@echo "  misspell     - Check for common spelling mistakes"
 	@echo "  govulncheck  - Check for security vulnerabilities"
-	@echo "  gocritic     - Run go-critic for additional static analysis patterns"
-	@echo "  gosec        - Run gosec for security-focused analysis"
 	@echo "  betteralign  - Optimize struct field alignment for better memory layout"
 	@echo "  fieldalignment - Check and fix struct field memory layout optimization"
 	@echo "  goleak       - Check for goroutine leaks in tests"
 	@echo "  go-licenses  - Check license compliance of dependencies"
-	@echo "  staticcheck  - Run standalone staticcheck for additional static analysis"
 	@echo ""
 	@echo "Dependency Management:"
 	@echo "  modcheck     - Check if module dependencies are tidy"
