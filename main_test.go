@@ -983,7 +983,7 @@ func TestLogPumpUpdate(_ *testing.T) {
 	poolMonitor := NewPoolMonitor("test", "6680", false)
 
 	// Test pump update logging
-	poolMonitor.logPumpUpdate("Test Pump", "PUMP1", 2400, "ON", time.Millisecond)
+	poolMonitor.logPumpUpdate("Test Pump", "PUMP1", "2400", "75", "872", "ON", time.Millisecond)
 }
 
 func TestCloseWithoutConnection(t *testing.T) {
@@ -1725,9 +1725,9 @@ func TestCalculateHeaterStatus(t *testing.T) {
 			expected: thermalStatusIdle,
 		},
 		{
-			name: "Heating - traditional gas heater",
+			name: "Heating - gas heater (HTMODE 1)",
 			bodyInfo: BodyHeaterInfo{
-				HTMode: htModeHeating,
+				HTMode: htModeHeater,
 				Temp:   75.0,
 				LoTemp: 80.0,
 				HiTemp: 85.0,
@@ -1735,9 +1735,21 @@ func TestCalculateHeaterStatus(t *testing.T) {
 			expected: thermalStatusHeating,
 		},
 		{
-			name: "Heating - heat pump heating mode",
+			// Seen live on a solar-only IntelliCenter: collector 103F, water 77F, HTMODE=2.
+			// Before this mapping it fell through to "off", so thermal_status never read 1.
+			name: "Heating - solar (HTMODE 2)",
 			bodyInfo: BodyHeaterInfo{
-				HTMode: htModeHeatPumpHeating,
+				HTMode: htModeSolar,
+				Temp:   77.0,
+				LoTemp: 84.0,
+				HiTemp: 104.0,
+			},
+			expected: thermalStatusHeating,
+		},
+		{
+			name: "Heating - heat pump (HTMODE 3)",
+			bodyInfo: BodyHeaterInfo{
+				HTMode: htModeHeatPump,
 				Temp:   75.0,
 				LoTemp: 80.0,
 				HiTemp: 85.0,
@@ -1745,9 +1757,39 @@ func TestCalculateHeaterStatus(t *testing.T) {
 			expected: thermalStatusHeating,
 		},
 		{
-			name: "Cooling - heat pump cooling mode",
+			name: "Heating - UltraTemp (HTMODE 4)",
 			bodyInfo: BodyHeaterInfo{
-				HTMode: htModeHeatPumpCooling,
+				HTMode: htModeUltraTemp,
+				Temp:   75.0,
+				LoTemp: 80.0,
+				HiTemp: 85.0,
+			},
+			expected: thermalStatusHeating,
+		},
+		{
+			name: "Heating - ETI250 (HTMODE 8)",
+			bodyInfo: BodyHeaterInfo{
+				HTMode: htModeETI250,
+				Temp:   75.0,
+				LoTemp: 80.0,
+				HiTemp: 85.0,
+			},
+			expected: thermalStatusHeating,
+		},
+		{
+			name: "Cooling - UltraTemp (HTMODE 9)",
+			bodyInfo: BodyHeaterInfo{
+				HTMode: htModeUltraTempCool,
+				Temp:   90.0,
+				LoTemp: 80.0,
+				HiTemp: 85.0,
+			},
+			expected: thermalStatusCooling,
+		},
+		{
+			name: "Cooling - solar (HTMODE 10)",
+			bodyInfo: BodyHeaterInfo{
+				HTMode: htModeSolarCool,
 				Temp:   90.0,
 				LoTemp: 80.0,
 				HiTemp: 85.0,
@@ -1769,55 +1811,6 @@ func TestCalculateHeaterStatus(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			result := poolMonitor.calculateHeaterStatus(&test.bodyInfo, "THERMAL")
-			if result != test.expected {
-				t.Errorf("Expected %d, got %d", test.expected, result)
-			}
-		})
-	}
-}
-
-func TestCalculateHeaterStatusFromName(t *testing.T) {
-	poolMonitor := NewPoolMonitor("test", "6680", false)
-
-	// Set up body heating status
-	poolMonitor.bodyHeatingStatus["pool"] = true
-	poolMonitor.bodyHeatingStatus["spa"] = false
-
-	tests := []struct {
-		name       string
-		heaterName string
-		status     string
-		expected   int
-	}{
-		{
-			name:       "Pool heater with matching body heating",
-			heaterName: "Pool Heat Pump",
-			status:     "OFF",
-			expected:   thermalStatusHeating, // Based on body status
-		},
-		{
-			name:       "Spa heater with non-heating body",
-			heaterName: "Spa Heater",
-			status:     "OFF",
-			expected:   thermalStatusOff,
-		},
-		{
-			name:       "Unknown heater with ON status",
-			heaterName: "Unknown Heater",
-			status:     "ON",
-			expected:   thermalStatusHeating,
-		},
-		{
-			name:       "Unknown heater with OFF status",
-			heaterName: "Unknown Heater",
-			status:     "OFF",
-			expected:   thermalStatusOff,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			result := poolMonitor.calculateHeaterStatusFromName(test.heaterName, test.status)
 			if result != test.expected {
 				t.Errorf("Expected %d, got %d", test.expected, result)
 			}
@@ -1894,7 +1887,7 @@ func TestGetThermalStatus(t *testing.T) {
 		BodyName:  "Pool",
 		BodyObj:   "BODY1",
 		HeaterObj: "HTR01",
-		HTMode:    htModeHeating,
+		HTMode:    htModeHeater,
 		Temp:      75.0,
 		LoTemp:    80.0,
 		HiTemp:    85.0,
@@ -2065,7 +2058,7 @@ func TestProcessBodyHeatingStatusError(t *testing.T) {
 	poolMonitor := NewPoolMonitor("test", "6680", false)
 
 	// Test with invalid HTMODE value
-	poolMonitor.processBodyHeatingStatus("Pool", "invalid", "BODY1")
+	poolMonitor.processBodyHeatingStatus("Pool", "POOL", "invalid", "BODY1")
 
 	// Should not have added anything to bodyHeatingStatus
 	if _, exists := poolMonitor.bodyHeatingStatus["pool"]; exists {
@@ -2073,8 +2066,8 @@ func TestProcessBodyHeatingStatusError(t *testing.T) {
 	}
 
 	// Test with empty values
-	poolMonitor.processBodyHeatingStatus("", "1", "BODY1")
-	poolMonitor.processBodyHeatingStatus("Pool", "", "BODY1")
+	poolMonitor.processBodyHeatingStatus("", "POOL", "1", "BODY1")
+	poolMonitor.processBodyHeatingStatus("Pool", "POOL", "", "BODY1")
 
 	// Should still not have added anything
 	if _, exists := poolMonitor.bodyHeatingStatus["pool"]; exists {

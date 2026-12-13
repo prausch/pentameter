@@ -73,24 +73,94 @@ const (
 	trueString = "true"
 
 	// Object type constants.
-	objTypeBody    = "BODY"
-	objTypeCircuit = "CIRCUIT"
-	objTypePump    = "PUMP"
-	objTypeHeater  = "HEATER"
-	objTypeCircGrp = "CIRCGRP"
+	objTypeBody     = "BODY"
+	objTypeCircuit  = "CIRCUIT"
+	objTypePump     = "PUMP"
+	objTypeHeater   = "HEATER"
+	objTypeCircGrp  = "CIRCGRP"
+	objTypeChem     = "CHEM"
+	objTypeValve    = "VALVE"
+	objTypeSchedule = "SCHED"
 
 	// Reconnect retry delay.
 	reconnectRetryDelay = 5 * time.Second
 
 	// Thermal status constants.
-	thermalStatusOff      = 0
-	thermalStatusHeating  = 1
-	thermalStatusIdle     = 2
-	thermalStatusCooling  = 3
-	htModeOff             = 0
-	htModeHeating         = 1
-	htModeHeatPumpHeating = 4
-	htModeHeatPumpCooling = 9
+	thermalStatusOff     = 0
+	thermalStatusHeating = 1
+	thermalStatusIdle    = 2
+	thermalStatusCooling = 3
+	// IntelliCenter BODY HTMODE is the body's live heat status, not the selected heat mode
+	// (that is MODE). Values follow nodejs-poolController's IntelliCenter heatStatus map:
+	// 0 off, 1-8 a heat source is heating, 9-10 a heat source is cooling.
+	htModeOff           = 0
+	htModeHeater        = 1 // gas heater
+	htModeSolar         = 2 // solar heating; the only mode a solar-only system reports
+	htModeHeatPump      = 3
+	htModeUltraTemp     = 4
+	htModeHybrid        = 5
+	htModeMasterTemp    = 6
+	htModeMaxETherm     = 7
+	htModeETI250        = 8
+	htModeUltraTempCool = 9
+	htModeSolarCool     = 10
+)
+
+// IntelliCenter protocol strings that recur across requests and parsers.
+const (
+	cmdGetParamList   = "GetParamList"
+	objNameAll        = "INCR"  // enumerate every object matching the condition
+	objNameFreeze     = "_FEA2" // freeze-protection feature object
+	conditionCircuits = "OBJTYP=CIRCUIT"
+
+	paramSName  = "SNAME"
+	paramObjTyp = "OBJTYP"
+	paramAct    = "ACT"
+	paramHiTmp  = "HITMP"
+	paramGPM    = "GPM"
+	paramProbe  = "PROBE"
+	paramPHLo   = "PHLO"
+	paramPHHi   = "PHHI"
+	paramORPLo  = "ORPLO"
+	paramORPHi  = "ORPHI"
+	paramFlow   = "FLOW"
+
+	paramStatus  = "STATUS"
+	paramSubTyp  = "SUBTYP"
+	paramMode    = "MODE"
+	paramTemp    = "TEMP"
+	paramLoTmp   = "LOTMP"
+	paramHTMode  = "HTMODE"
+	paramHTSrc   = "HTSRC"
+	paramListOrd = "LISTORD"
+	paramPwr     = "PWR"
+	paramRPM     = "RPM"
+	paramSpeed   = "SPEED"
+	paramPHVal   = "PHVAL"
+	paramORPVal  = "ORPVAL"
+	paramSalt    = "SALT"
+	paramQuality = "QUALTY"
+	paramParent  = "PARENT"
+	paramUse     = "USE"
+
+	// Parameters that share a spelling with an object type. They are named separately so a
+	// parameter lookup does not read as a type comparison.
+	paramBody    = "BODY"
+	paramCircuit = "CIRCUIT"
+	paramHeater  = "HEATER"
+
+	// stateOff is the lowercase "off" used in log output and accepted from callers.
+	stateOff = "off"
+)
+
+// Prometheus label names shared by several metrics.
+const (
+	labelName   = "name"
+	labelBody   = "body"
+	labelID     = "id"
+	labelPump   = "pump"
+	labelHeater = "heater"
+	labelSubtyp = "subtyp"
 )
 
 // IntelliCenter API structures.
@@ -107,10 +177,14 @@ type ObjectQuery struct {
 }
 
 type IntelliCenterResponse struct {
-	Command    string       `json:"command"`
-	MessageID  string       `json:"messageID"`
-	Response   string       `json:"response"`
-	ObjectList []ObjectData `json:"objectList"`
+	Command   string `json:"command"`
+	MessageID string `json:"messageID"`
+	Response  string `json:"response"`
+	// Description carries the controller's explanation on an error response, e.g.
+	// "'CommandName' Unknown command!". Without it a failure surfaces as a bare
+	// numeric code and the actual cause has to be guessed at.
+	Description string       `json:"description"`
+	ObjectList  []ObjectData `json:"objectList"`
 }
 
 type ObjectData struct {
@@ -125,15 +199,25 @@ var (
 			Name: "water_temperature_fahrenheit",
 			Help: "Current water temperature in Fahrenheit",
 		},
-		[]string{"body", "name"},
+		[]string{labelBody, labelName},
 	)
 
-	airTemperature = prometheus.NewGaugeVec(
+	bodyHeatStatus = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
-			Name: "air_temperature_fahrenheit",
-			Help: "Current outdoor air temperature in Fahrenheit",
+			Name: "body_heat_status",
+			Help: "Raw IntelliCenter BODY HTMODE: the body's live heat status (0=off, 1=heater, " +
+				"2=solar, 3=heat pump, 4=UltraTemp, 5=hybrid, 6=MasterTemp, 7=Max-E-Therm, 8=ETI250, " +
+				"9=UltraTemp cooling, 10=solar cooling). thermal_status is derived from it.",
 		},
-		[]string{"sensor", "name"},
+		[]string{labelBody, labelName},
+	)
+
+	sensorTemperature = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "sensor_temperature_fahrenheit",
+			Help: "Current temperature sensor reading in Fahrenheit (sensor label: AIR=outdoor air, SOLAR=solar collector, POOL=pool water return)",
+		},
+		[]string{"sensor", labelName},
 	)
 
 	connectionFailure = prometheus.NewGauge(
@@ -155,7 +239,23 @@ var (
 			Name: "pump_rpm",
 			Help: "Current pump speed in revolutions per minute",
 		},
-		[]string{"pump", "name"},
+		[]string{labelPump, labelName},
+	)
+
+	pumpGPM = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "pump_gpm",
+			Help: "Current pump flow rate in gallons per minute",
+		},
+		[]string{labelPump, labelName},
+	)
+
+	pumpWatts = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "pump_watts",
+			Help: "Current pump power consumption in watts",
+		},
+		[]string{labelPump, labelName},
 	)
 
 	circuitStatus = prometheus.NewGaugeVec(
@@ -163,7 +263,7 @@ var (
 			Name: "circuit_status",
 			Help: "Circuit status (0=off, 1=on, 2=freeze protection active)",
 		},
-		[]string{"circuit", "name", "subtyp"},
+		[]string{"circuit", labelName, labelSubtyp},
 	)
 
 	thermalStatus = prometheus.NewGaugeVec(
@@ -171,9 +271,10 @@ var (
 			Name: "thermal_status",
 			Help: "Thermal equipment operational status derived from IntelliCenter HTMODE+HTSRC " +
 				"(0=off, 1=heating, 2=idle, 3=cooling). Note: 'idle' is pentameter's interpretation " +
-				"of HTMODE=0+assigned heater, not an IntelliCenter native status.",
+				"of HTMODE=0+assigned heater, not an IntelliCenter native status. A heater no body " +
+				"has assigned (HTSRC) is always 0.",
 		},
-		[]string{"heater", "name", "subtyp"},
+		[]string{labelHeater, labelName, labelSubtyp},
 	)
 
 	thermalLowSetpoint = prometheus.NewGaugeVec(
@@ -181,7 +282,7 @@ var (
 			Name: "thermal_low_setpoint_fahrenheit",
 			Help: "Heating target temperature in Fahrenheit (turn on heating when temp drops below this)",
 		},
-		[]string{"heater", "name", "subtyp"},
+		[]string{labelHeater, labelName, labelSubtyp},
 	)
 
 	thermalHighSetpoint = prometheus.NewGaugeVec(
@@ -189,7 +290,7 @@ var (
 			Name: "thermal_high_setpoint_fahrenheit",
 			Help: "Cooling target temperature in Fahrenheit (turn on cooling when temp rises above this)",
 		},
-		[]string{"heater", "name", "subtyp"},
+		[]string{labelHeater, labelName, labelSubtyp},
 	)
 
 	featureStatus = prometheus.NewGaugeVec(
@@ -197,30 +298,95 @@ var (
 			Name: "feature_status",
 			Help: "Feature status (0=off, 1=on, 2=freeze protection active)",
 		},
-		[]string{"feature", "name", "subtyp"},
+		[]string{"feature", labelName, labelSubtyp},
+	)
+
+	chemPH = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "chem_ph",
+			Help: "Current pH level from IntelliChem",
+		},
+		[]string{labelID, labelName},
+	)
+
+	chemORP = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "chem_orp_mv",
+			Help: "Current ORP level in millivolts from IntelliChem",
+		},
+		[]string{labelID, labelName},
+	)
+
+	chemSalt = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "chem_salt_ppm",
+			Help: "Current salt level in PPM from IntelliChem",
+		},
+		[]string{labelID, labelName},
+	)
+
+	chemQuality = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "chem_quality",
+			Help: "Pentair water balance index from IntelliChem",
+		},
+		[]string{labelID, labelName},
+	)
+
+	chemAlarm = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "chem_alarm",
+			Help: "IntelliChem alarm status (0=clear, 1=triggered)",
+		},
+		[]string{labelID, labelName, "alarm"},
+	)
+
+	valvePosition = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "valve_position",
+			Help: "Valve position (0=A, 1=B)",
+		},
+		[]string{labelID, labelName},
+	)
+
+	scheduleEnabled = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "schedule_enabled",
+			Help: "Schedule enabled state (0=disabled, 1=enabled)",
+		},
+		[]string{labelID, labelName},
 	)
 )
 
 type PoolMonitor struct {
-	lastHealthCheck        time.Time
-	lastRefresh            time.Time
-	conn                   *websocket.Conn
-	bodyHeatingStatus      map[string]bool           // Track which bodies are actively heating
-	referencedHeaters      map[string]BodyHeaterInfo // Track body-to-heater assignments
-	pendingRequests        map[string]time.Time      // Track messageID -> request time
-	featureConfig          map[string]string         // Track feature objnam -> SHOMNU for visibility
-	circuitFreezeConfig    map[string]bool           // Track circuit objnam -> freeze protection enabled
-	circuitNames           map[string]string         // Track circuit/group objnam -> SNAME for display
-	activeCircuitKeys      map[string]bool           // Track active circuit metric keys for stale cleanup
-	activeFeatureKeys      map[string]bool           // Track active feature metric keys for stale cleanup
-	previousState          *EquipmentState           // Previous state for change detection
-	intelliCenterURL       string
-	intelliCenterIP        string // Store IP separately for re-discovery
-	intelliCenterPort      string // Store port for URL reconstruction
-	retryConfig            RetryConfig
-	consecutiveFailures    int        // Track consecutive connection failures for re-discovery
-	failureThreshold       int        // Number of failures before attempting re-discovery
-	mu                     sync.Mutex // Protects concurrent access in listen mode
+	lastHealthCheck     time.Time
+	lastRefresh         time.Time
+	conn                *websocket.Conn
+	bodyHeatingStatus   map[string]bool           // Track which bodies are actively heating
+	referencedHeaters   map[string]BodyHeaterInfo // Track body-to-heater assignments
+	pendingRequests     map[string]time.Time      // Track messageID -> request time
+	featureConfig       map[string]string         // Track feature objnam -> SHOMNU for visibility
+	circuitFreezeConfig map[string]bool           // Track circuit objnam -> freeze protection enabled
+	circuitNames        map[string]string         // Track circuit/group objnam -> SNAME for display
+	bodyObjects         map[string]string         // Track body lookup key (lowercased SNAME and SUBTYP) -> objnam, for control
+	heaterObjects       map[string]string         // Track heater objnam -> SNAME, for control
+	scheduleObjects     map[string]scheduleInfo   // Track schedule objnam -> name and start/stop modes, for control
+	activeCircuitKeys   map[string]bool           // Track active circuit metric keys for stale cleanup
+	activeFeatureKeys   map[string]bool           // Track active feature metric keys for stale cleanup
+	previousState       *EquipmentState           // Previous state for change detection
+	intelliCenterURL    string
+	intelliCenterIP     string // Store IP separately for re-discovery
+	intelliCenterPort   string // Store port for URL reconstruction
+	retryConfig         RetryConfig
+	consecutiveFailures int        // Track consecutive connection failures for re-discovery
+	failureThreshold    int        // Number of failures before attempting re-discovery
+	mu                  sync.Mutex // Protects concurrent access in listen mode
+	// connMu serializes full request/response cycles on pm.conn. The polling loop runs in its
+	// own goroutine while the HTTP server (including /command) serves on another, so without
+	// this two goroutines would interleave WriteJSON/ReadJSON pairs and mis-correlate
+	// messageIDs. Listen mode does not start the HTTP server, so it is unaffected and keeps
+	// using mu as before.
+	connMu                 sync.Mutex
 	connected              bool
 	listenMode             bool // Enable live event logging mode (includes raw JSON output)
 	initialPollDone        bool // Track if initial poll completed (suppresses "detected" logs after first poll)
@@ -289,6 +455,9 @@ func NewPoolMonitor(intelliCenterIP, intelliCenterPort string, listenMode bool) 
 		featureConfig:          make(map[string]string),
 		circuitFreezeConfig:    make(map[string]bool),
 		circuitNames:           make(map[string]string),
+		bodyObjects:            make(map[string]string),
+		heaterObjects:          make(map[string]string),
+		scheduleObjects:        make(map[string]scheduleInfo),
 		activeCircuitKeys:      make(map[string]bool),
 		activeFeatureKeys:      make(map[string]bool),
 		previousState:          nil,
@@ -541,22 +710,7 @@ func (pm *PoolMonitor) listenLoop(ctx context.Context) {
 			var rawMsg map[string]interface{}
 			if err := pm.conn.ReadJSON(&rawMsg); err != nil {
 				log.Printf("Connection error: %v", err)
-				if err := pm.EnsureConnected(ctx); err != nil {
-					log.Printf("Reconnection failed: %v", err)
-					time.Sleep(reconnectRetryDelay)
-				} else {
-					// Reconnected - reset state to get full report on next poll
-					pm.mu.Lock()
-					pm.initialPollDone = false
-					pm.previousState = nil
-					pm.initializeState()
-					log.Println("Reconnected - fetching full equipment state...")
-					if err := pm.GetAllEquipmentStatus(ctx); err != nil {
-						log.Printf("Warning: state fetch failed: %v", err)
-					}
-					pm.initialPollDone = true
-					pm.mu.Unlock()
-				}
+				pm.recoverListenConnection(ctx)
 				continue
 			}
 
@@ -568,6 +722,28 @@ func (pm *PoolMonitor) listenLoop(ctx context.Context) {
 			pm.mu.Unlock()
 		}
 	}
+}
+
+// recoverListenConnection reconnects after a read failure in listen mode and re-fetches the
+// full equipment state, so the next push is diffed against fresh data.
+func (pm *PoolMonitor) recoverListenConnection(ctx context.Context) {
+	if err := pm.EnsureConnected(ctx); err != nil {
+		log.Printf("Reconnection failed: %v", err)
+		time.Sleep(reconnectRetryDelay)
+		return
+	}
+
+	// Reconnected - reset state to get full report on next poll
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	pm.initialPollDone = false
+	pm.previousState = nil
+	pm.initializeState()
+	log.Println("Reconnected - fetching full equipment state...")
+	if err := pm.GetAllEquipmentStatus(ctx); err != nil {
+		log.Printf("Warning: state fetch failed: %v", err)
+	}
+	pm.initialPollDone = true
 }
 
 // outputRawJSON outputs the raw JSON message to the log with a prefix.
@@ -663,8 +839,8 @@ func (pm *PoolMonitor) convertToObjectData(objnam string, paramsRaw map[string]i
 // processPushObject routes a push notification to the appropriate handler.
 // Uses the same processing functions as polling mode, then logs a human-readable summary.
 func (pm *PoolMonitor) processPushObject(obj ObjectData) {
-	objType := obj.Params["OBJTYP"]
-	name := obj.Params["SNAME"]
+	objType := obj.Params[paramObjTyp]
+	name := obj.Params[paramSName]
 	if name == "" {
 		name = obj.ObjName
 	}
@@ -681,6 +857,12 @@ func (pm *PoolMonitor) processPushObject(obj ObjectData) {
 		pm.handleHeaterPush(obj, name)
 	case objTypeCircGrp:
 		pm.handleCircGrpPush(obj)
+	case objTypeChem:
+		pm.handleChemPush(obj, name)
+	case objTypeValve:
+		pm.handleValvePush(obj, name)
+	case objTypeSchedule:
+		pm.handleSchedulePush(obj, name)
 	default:
 		pm.handleUnknownPush(obj)
 	}
@@ -693,37 +875,53 @@ func (pm *PoolMonitor) handleBodyPush(obj ObjectData, name string) {
 		pm.referencedHeaters[k] = v
 	}
 	log.Printf("PUSH: %s temp=%s°F setpoint=%s°F htmode=%s status=%s",
-		name, obj.Params["TEMP"], obj.Params["SETPT"], obj.Params["HTMODE"], obj.Params["STATUS"])
+		name, obj.Params[paramTemp], obj.Params["SETPT"], obj.Params[paramHTMode], obj.Params[paramStatus])
 }
 
 func (pm *PoolMonitor) handlePumpPush(obj ObjectData, name string) {
 	if err := pm.processPumpObject(obj, 0); err != nil {
 		log.Printf("PUSH: %s pump error: %v", name, err)
 	} else {
-		log.Printf("PUSH: %s rpm=%s watts=%s status=%s",
-			name, obj.Params["RPM"], obj.Params["PWR"], obj.Params["STATUS"])
+		log.Printf("PUSH: %s rpm=%s gpm=%s watts=%s status=%s",
+			name, obj.Params[paramRPM], obj.Params[paramGPM], obj.Params[paramPwr], obj.Params[paramStatus])
 	}
 }
 
 func (pm *PoolMonitor) handleCircuitPush(obj ObjectData, name string) {
 	pm.processCircuitObject(obj)
-	log.Printf("PUSH: %s status=%s", name, obj.Params["STATUS"])
+	log.Printf("PUSH: %s status=%s", name, obj.Params[paramStatus])
 }
 
 func (pm *PoolMonitor) handleHeaterPush(obj ObjectData, name string) {
 	pm.processHeaterObject(obj)
-	log.Printf("PUSH: %s status=%s mode=%s", name, obj.Params["STATUS"], obj.Params["MODE"])
+	log.Printf("PUSH: %s status=%s mode=%s", name, obj.Params[paramStatus], obj.Params[paramMode])
 }
 
 func (pm *PoolMonitor) handleCircGrpPush(obj ObjectData) {
 	pm.trackCircGrp(obj)
 	// Log with resolved circuit group names
-	groupName := pm.resolveCircuitName(obj.Params["PARENT"])
-	circuitName := pm.resolveCircuitName(obj.Params["CIRCUIT"])
-	act := obj.Params["ACT"]
-	use := obj.Params["USE"]
+	groupName := pm.resolveCircuitName(obj.Params[paramParent])
+	circuitName := pm.resolveCircuitName(obj.Params[paramCircuit])
+	act := obj.Params[paramAct]
+	use := obj.Params[paramUse]
 	log.Printf("PUSH: CircGrp %s/%s act=%s use=%s",
 		groupName, circuitName, act, use)
+}
+
+func (pm *PoolMonitor) handleChemPush(obj ObjectData, name string) {
+	pm.processIntelliChemObject(obj)
+	log.Printf("PUSH: IntelliChem %s: pH=%s ORP=%s salt=%s quality=%s",
+		name, obj.Params[paramPHVal], obj.Params[paramORPVal], obj.Params[paramSalt], obj.Params[paramQuality])
+}
+
+func (pm *PoolMonitor) handleValvePush(obj ObjectData, name string) {
+	pm.processValveObject(obj)
+	log.Printf("PUSH: valve %s position=%s", name, obj.Params[paramAct])
+}
+
+func (pm *PoolMonitor) handleSchedulePush(obj ObjectData, name string) {
+	pm.processScheduleObject(obj)
+	log.Printf("PUSH: schedule %s enabled=%s", name, obj.Params[paramAct])
 }
 
 func (pm *PoolMonitor) handleUnknownPush(obj ObjectData) {
@@ -740,34 +938,26 @@ func (pm *PoolMonitor) GetAllEquipmentStatus(_ context.Context) error {
 		return fmt.Errorf("not connected to IntelliCenter")
 	}
 
-	// Get body temperatures
-	if err := pm.getBodyTemperatures(); err != nil {
-		return fmt.Errorf("failed to get body temperatures: %w", err)
+	// Order matters: freeze protection must be read before circuit status.
+	steps := []struct {
+		fetch func() error
+		what  string
+	}{
+		{pm.getBodyTemperatures, "body temperatures"},
+		{pm.getAirTemperature, "air temperature"},
+		{pm.getSensorTemperatures, "sensor temperatures"}, // solar collector, water return
+		{pm.getPumpData, "pump data"},
+		{pm.getFreezeProtectionStatus, "freeze protection status"},
+		{pm.getCircuitStatus, "circuit status"},
+		{pm.getThermalStatus, "thermal status"},
+		{pm.getIntelliChemData, "IntelliChem data"},
+		{pm.getValveData, "valve data"},
+		{pm.getScheduleData, "schedule data"},
 	}
-
-	// Get air temperature
-	if err := pm.getAirTemperature(); err != nil {
-		return fmt.Errorf("failed to get air temperature: %w", err)
-	}
-
-	// Get pump data
-	if err := pm.getPumpData(); err != nil {
-		return fmt.Errorf("failed to get pump data: %w", err)
-	}
-
-	// Get freeze protection status (must be before circuit status)
-	if err := pm.getFreezeProtectionStatus(); err != nil {
-		return fmt.Errorf("failed to get freeze protection status: %w", err)
-	}
-
-	// Get circuit status
-	if err := pm.getCircuitStatus(); err != nil {
-		return fmt.Errorf("failed to get circuit status: %w", err)
-	}
-
-	// Get thermal equipment status
-	if err := pm.getThermalStatus(); err != nil {
-		return fmt.Errorf("failed to get thermal status: %w", err)
+	for _, step := range steps {
+		if err := step.fetch(); err != nil {
+			return fmt.Errorf("failed to get %s: %w", step.what, err)
+		}
 	}
 
 	// In listen mode, query circuit groups and ALL objects to discover unknown equipment
@@ -811,12 +1001,12 @@ func (pm *PoolMonitor) requestBodyTemperatures() (*IntelliCenterResponse, error)
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
+		Command:   cmdGetParamList,
 		Condition: "OBJTYP=BODY",
 		ObjectList: []ObjectQuery{
 			{
-				ObjName: "INCR",
-				Keys:    []string{"SNAME", "STATUS", "TEMP", "SUBTYP", "HTMODE", "HTSRC", "LOTMP", "HITMP"},
+				ObjName: objNameAll,
+				Keys:    []string{paramSName, paramStatus, paramTemp, paramSubTyp, paramHTMode, paramHTSrc, paramLoTmp, paramHiTmp},
 			},
 		},
 	}
@@ -848,17 +1038,23 @@ func (pm *PoolMonitor) requestBodyTemperatures() (*IntelliCenterResponse, error)
 }
 
 func (pm *PoolMonitor) processBodyObject(obj ObjectData, referencedHeaters map[string]BodyHeaterInfo) {
-	name := obj.Params["SNAME"]
-	tempStr := obj.Params["TEMP"]
-	subtype := obj.Params["SUBTYP"]
-	status := obj.Params["STATUS"]
-	htmodeStr := obj.Params["HTMODE"]
-	htsrc := obj.Params["HTSRC"]
-	lotmpStr := obj.Params["LOTMP"]
-	hitmpStr := obj.Params["HITMP"]
+	name := obj.Params[paramSName]
+	tempStr := obj.Params[paramTemp]
+	subtype := obj.Params[paramSubTyp]
+	status := obj.Params[paramStatus]
+	htmodeStr := obj.Params[paramHTMode]
+	htsrc := obj.Params[paramHTSrc]
+	lotmpStr := obj.Params[paramLoTmp]
+	hitmpStr := obj.Params[paramHiTmp]
+
+	// Record the body objnam unconditionally. processHeaterAssignment below only records a
+	// body when a heater is currently assigned to it (HTSRC != "00000"), so relying on
+	// referencedHeaters for control would lose the write target the moment heat is turned
+	// off — leaving no way to turn it back on.
+	pm.registerBodyObject(name, subtype, obj.ObjName)
 
 	pm.processBodyTemperature(name, tempStr, subtype, status, obj)
-	pm.processBodyHeatingStatus(name, htmodeStr, obj.ObjName)
+	pm.processBodyHeatingStatus(name, subtype, htmodeStr, obj.ObjName)
 	pm.processHeaterAssignment(name, tempStr, htmodeStr, htsrc, lotmpStr, hitmpStr, obj.ObjName, referencedHeaters)
 }
 
@@ -888,7 +1084,7 @@ func (pm *PoolMonitor) processBodyTemperature(name, tempStr, subtype, status str
 	pm.logIfNotListeningf("Updated temperature: %s (%s) = %.1f°F (Status: %s)", name, subtype, tempFahrenheit, status)
 }
 
-func (pm *PoolMonitor) processBodyHeatingStatus(name, htmodeStr, objName string) {
+func (pm *PoolMonitor) processBodyHeatingStatus(name, subtype, htmodeStr, objName string) {
 	if htmodeStr == "" || name == "" {
 		return
 	}
@@ -899,9 +1095,13 @@ func (pm *PoolMonitor) processBodyHeatingStatus(name, htmodeStr, objName string)
 		return
 	}
 
-	// HTMODE >= 1 means heater is on (1=actively heating, 2=on but not heating)
-	pm.bodyHeatingStatus[strings.ToLower(name)] = htmode >= 1
-	pm.logIfNotListeningf("Updated body heating status: %s (%s) HTMODE=%d [%v]", name, objName, htmode, htmode >= 1)
+	bodyHeatStatus.WithLabelValues(subtype, name).Set(float64(htmode))
+
+	// HTMODE is the live heat status: any nonzero value means a heat source is running
+	// (heating or cooling) for this body. See the htMode constants.
+	active := htmode != htModeOff
+	pm.bodyHeatingStatus[strings.ToLower(name)] = active
+	pm.logIfNotListeningf("Updated body heating status: %s (%s) HTMODE=%d [%v]", name, objName, htmode, active)
 }
 
 func (pm *PoolMonitor) processHeaterAssignment(
@@ -936,12 +1136,12 @@ func (pm *PoolMonitor) getAirTemperature() error {
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
+		Command:   cmdGetParamList,
 		Condition: "",
 		ObjectList: []ObjectQuery{
 			{
 				ObjName: "_A135",
-				Keys:    []string{"SNAME", "STATUS", "PROBE", "SUBTYP"},
+				Keys:    []string{paramSName, paramStatus, paramProbe, paramSubTyp},
 			},
 		},
 	}
@@ -971,10 +1171,10 @@ func (pm *PoolMonitor) getAirTemperature() error {
 
 	// Update Prometheus metrics
 	for _, obj := range resp.ObjectList {
-		name := obj.Params["SNAME"]
-		tempStr := obj.Params["PROBE"]
-		subtype := obj.Params["SUBTYP"]
-		status := obj.Params["STATUS"]
+		name := obj.Params[paramSName]
+		tempStr := obj.Params[paramProbe]
+		subtype := obj.Params[paramSubTyp]
+		status := obj.Params[paramStatus]
 
 		if tempStr != "" && name != "" {
 			tempFahrenheit, err := strconv.ParseFloat(tempStr, 64)
@@ -984,13 +1184,298 @@ func (pm *PoolMonitor) getAirTemperature() error {
 			}
 
 			// Store temperature in Fahrenheit as per project standard
-			airTemperature.WithLabelValues(subtype, name).Set(tempFahrenheit)
+			sensorTemperature.WithLabelValues(subtype, name).Set(tempFahrenheit)
 			pm.trackAirTemp(tempFahrenheit, obj)
 			pm.logIfNotListeningf("Updated air temperature: %s (%s) = %.1f°F (Status: %s)", name, subtype, tempFahrenheit, status)
 		}
 	}
 
 	return nil
+}
+
+func (pm *PoolMonitor) getSensorTemperatures() error {
+	messageID := fmt.Sprintf("sensor-temp-%d-%d", time.Now().Unix(), time.Now().Nanosecond()%nanosecondMod)
+
+	req := IntelliCenterRequest{
+		MessageID: messageID,
+		Command:   cmdGetParamList,
+		Condition: "",
+		ObjectList: []ObjectQuery{
+			{
+				ObjName: "SSS11",
+				Keys:    []string{paramSName, paramStatus, paramProbe, paramSubTyp},
+			},
+			{
+				ObjName: "SSW11",
+				Keys:    []string{paramSName, paramStatus, paramProbe, paramSubTyp},
+			},
+		},
+	}
+
+	pm.pendingRequests[messageID] = time.Now()
+
+	if err := pm.conn.WriteJSON(req); err != nil {
+		delete(pm.pendingRequests, messageID)
+		return fmt.Errorf("failed to send sensor temp request: %w", err)
+	}
+
+	resp, err := pm.readResponseWithPushHandling(messageID)
+	if err != nil {
+		delete(pm.pendingRequests, messageID)
+		return fmt.Errorf("failed to read sensor temp response: %w", err)
+	}
+
+	pm.validateResponse(messageID)
+
+	if resp.Response != "200" {
+		return fmt.Errorf("sensor temp API request failed with response: %s", resp.Response)
+	}
+
+	for _, obj := range resp.ObjectList {
+		name := obj.Params[paramSName]
+		tempStr := obj.Params[paramProbe]
+		subtype := obj.Params[paramSubTyp]
+		status := obj.Params[paramStatus]
+
+		if tempStr != "" && name != "" {
+			tempFahrenheit, err := strconv.ParseFloat(tempStr, 64)
+			if err != nil {
+				log.Printf("Failed to parse sensor temperature %s for %s: %v", tempStr, name, err)
+				continue
+			}
+
+			sensorTemperature.WithLabelValues(subtype, name).Set(tempFahrenheit)
+			pm.trackAirTemp(tempFahrenheit, obj)
+			pm.logIfNotListeningf("Updated sensor temperature: %s (%s) = %.1f°F (Status: %s)", name, obj.ObjName, tempFahrenheit, status)
+		}
+	}
+
+	return nil
+}
+
+// chemAlarmMap maps IntelliCenter alarm param names to friendly metric labels.
+var chemAlarmMap = map[string]string{
+	paramPHLo:  "ph_low",
+	paramPHHi:  "ph_high",
+	paramORPLo: "orp_low",
+	paramORPHi: "orp_high",
+	paramFlow:  "flow",
+	paramProbe: "probe",
+}
+
+func (pm *PoolMonitor) getIntelliChemData() error {
+	messageID := fmt.Sprintf("chem-%d-%d", time.Now().Unix(), time.Now().Nanosecond()%nanosecondMod)
+
+	req := IntelliCenterRequest{
+		MessageID: messageID,
+		Command:   cmdGetParamList,
+		Condition: "OBJTYP=CHEM",
+		ObjectList: []ObjectQuery{
+			{
+				ObjName: objNameAll,
+				Keys: []string{
+					paramSName, paramStatus, paramPHVal, paramORPVal, paramSalt, paramQuality,
+					paramPHLo, paramPHHi, paramORPLo, paramORPHi, paramFlow, paramProbe,
+				},
+			},
+		},
+	}
+
+	pm.pendingRequests[messageID] = time.Now()
+
+	if err := pm.conn.WriteJSON(req); err != nil {
+		delete(pm.pendingRequests, messageID)
+		return fmt.Errorf("failed to send IntelliChem request: %w", err)
+	}
+
+	resp, err := pm.readResponseWithPushHandling(messageID)
+	if err != nil {
+		delete(pm.pendingRequests, messageID)
+		return fmt.Errorf("failed to read IntelliChem response: %w", err)
+	}
+
+	pm.validateResponse(messageID)
+
+	if resp.Response != "200" {
+		return fmt.Errorf("IntelliChem API request failed with response: %s", resp.Response)
+	}
+
+	for _, obj := range resp.ObjectList {
+		log.Printf("CHEM raw params for %s: %v", obj.ObjName, obj.Params)
+		pm.processIntelliChemObject(obj)
+	}
+
+	return nil
+}
+
+func (pm *PoolMonitor) processIntelliChemObject(obj ObjectData) {
+	name := obj.Params[paramSName]
+	if name == "" {
+		name = obj.ObjName
+	}
+
+	readings := []struct {
+		gauge *prometheus.GaugeVec
+		param string
+	}{
+		{chemPH, paramPHVal},
+		{chemORP, paramORPVal},
+		{chemSalt, paramSalt},
+		{chemQuality, paramQuality},
+	}
+	for _, reading := range readings {
+		if v, err := strconv.ParseFloat(obj.Params[reading.param], 64); err == nil {
+			reading.gauge.WithLabelValues(obj.ObjName, name).Set(v)
+		}
+	}
+
+	// Process alarm flags
+	for param, label := range chemAlarmMap {
+		valStr := obj.Params[param]
+		if valStr == "" {
+			continue
+		}
+		v := 0.0
+		if valStr == "1" || strings.EqualFold(valStr, statusOn) || strings.EqualFold(valStr, "TRUE") {
+			v = 1.0
+		}
+		chemAlarm.WithLabelValues(obj.ObjName, name, label).Set(v)
+	}
+
+	pm.logIfNotListeningf("Updated IntelliChem %s (%s): pH=%s ORP=%s salt=%s quality=%s",
+		name, obj.ObjName, obj.Params[paramPHVal], obj.Params[paramORPVal], obj.Params[paramSalt], obj.Params[paramQuality])
+}
+
+func (pm *PoolMonitor) getValveData() error {
+	messageID := fmt.Sprintf("valves-%d-%d", time.Now().Unix(), time.Now().Nanosecond()%nanosecondMod)
+
+	req := IntelliCenterRequest{
+		MessageID: messageID,
+		Command:   cmdGetParamList,
+		Condition: "OBJTYP=VALVE",
+		ObjectList: []ObjectQuery{
+			{
+				ObjName: objNameAll,
+				Keys:    []string{paramSName, paramAct, paramStatus},
+			},
+		},
+	}
+
+	pm.pendingRequests[messageID] = time.Now()
+
+	if err := pm.conn.WriteJSON(req); err != nil {
+		delete(pm.pendingRequests, messageID)
+		return fmt.Errorf("failed to send valve request: %w", err)
+	}
+
+	resp, err := pm.readResponseWithPushHandling(messageID)
+	if err != nil {
+		delete(pm.pendingRequests, messageID)
+		return fmt.Errorf("failed to read valve response: %w", err)
+	}
+
+	pm.validateResponse(messageID)
+
+	if resp.Response != "200" {
+		return fmt.Errorf("valve API request failed with response: %s", resp.Response)
+	}
+
+	for _, obj := range resp.ObjectList {
+		pm.processValveObject(obj)
+	}
+
+	return nil
+}
+
+func (pm *PoolMonitor) processValveObject(obj ObjectData) {
+	name := obj.Params[paramSName]
+	if name == "" {
+		name = obj.ObjName
+	}
+
+	act := obj.Params[paramAct]
+	if act == "" {
+		return
+	}
+
+	// Map ACT values: "A"→0, "B"→1, numeric strings pass through
+	pos := 0.0
+	switch act {
+	case "A":
+		pos = 0.0
+	case "B":
+		pos = 1.0
+	default:
+		if v, err := strconv.ParseFloat(act, 64); err == nil {
+			pos = v
+		}
+	}
+
+	valvePosition.WithLabelValues(obj.ObjName, name).Set(pos)
+	pm.logIfNotListeningf("Updated valve: %s (%s) position=%s [%.0f]", name, obj.ObjName, act, pos)
+}
+
+func (pm *PoolMonitor) getScheduleData() error {
+	messageID := fmt.Sprintf("schedule-%d-%d", time.Now().Unix(), time.Now().Nanosecond()%nanosecondMod)
+
+	req := IntelliCenterRequest{
+		MessageID: messageID,
+		Command:   cmdGetParamList,
+		Condition: "OBJTYP=SCHED",
+		ObjectList: []ObjectQuery{
+			{
+				ObjName: objNameAll,
+				Keys:    []string{paramSName, paramAct, paramStatus, paramScheduleStart, paramScheduleStop},
+			},
+		},
+	}
+
+	pm.pendingRequests[messageID] = time.Now()
+
+	if err := pm.conn.WriteJSON(req); err != nil {
+		delete(pm.pendingRequests, messageID)
+		return fmt.Errorf("failed to send schedule request: %w", err)
+	}
+
+	resp, err := pm.readResponseWithPushHandling(messageID)
+	if err != nil {
+		delete(pm.pendingRequests, messageID)
+		return fmt.Errorf("failed to read schedule response: %w", err)
+	}
+
+	pm.validateResponse(messageID)
+
+	if resp.Response != "200" {
+		return fmt.Errorf("schedule API request failed with response: %s", resp.Response)
+	}
+
+	for _, obj := range resp.ObjectList {
+		pm.processScheduleObject(obj)
+	}
+
+	return nil
+}
+
+func (pm *PoolMonitor) processScheduleObject(obj ObjectData) {
+	name := obj.Params[paramSName]
+	if name == "" {
+		name = obj.ObjName
+	}
+
+	pm.registerScheduleObject(obj)
+
+	act := obj.Params[paramAct]
+	if act == "" {
+		return
+	}
+
+	enabled := 0.0
+	if act == "1" || strings.EqualFold(act, statusOn) || strings.EqualFold(act, "TRUE") {
+		enabled = 1.0
+	}
+
+	scheduleEnabled.WithLabelValues(obj.ObjName, name).Set(enabled)
+	pm.logIfNotListeningf("Updated schedule: %s (%s) enabled=%.0f", name, obj.ObjName, enabled)
 }
 
 func (pm *PoolMonitor) getPumpData() error {
@@ -1016,12 +1501,12 @@ func (pm *PoolMonitor) getFreezeProtectionStatus() error {
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
-		Condition: "OBJTYP=CIRCUIT",
+		Command:   cmdGetParamList,
+		Condition: conditionCircuits,
 		ObjectList: []ObjectQuery{
 			{
-				ObjName: "_FEA2",
-				Keys:    []string{"SNAME", "STATUS"},
+				ObjName: objNameFreeze,
+				Keys:    []string{paramSName, paramStatus},
 			},
 		},
 	}
@@ -1049,7 +1534,7 @@ func (pm *PoolMonitor) getFreezeProtectionStatus() error {
 	// Check _FEA2 status to determine if freeze protection is active
 	pm.freezeProtectionActive = false
 	for _, obj := range resp.ObjectList {
-		if obj.ObjName == "_FEA2" && obj.Params["STATUS"] == statusOn {
+		if obj.ObjName == objNameFreeze && obj.Params[paramStatus] == statusOn {
 			pm.freezeProtectionActive = true
 			pm.logIfNotListeningf("Freeze protection is ACTIVE")
 			break
@@ -1110,12 +1595,12 @@ func (pm *PoolMonitor) requestCircuitData() (*IntelliCenterResponse, error) {
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
-		Condition: "OBJTYP=CIRCUIT",
+		Command:   cmdGetParamList,
+		Condition: conditionCircuits,
 		ObjectList: []ObjectQuery{
 			{
-				ObjName: "INCR",
-				Keys:    []string{"SNAME", "STATUS", "OBJTYP", "SUBTYP", "FREEZE"},
+				ObjName: objNameAll,
+				Keys:    []string{paramSName, paramStatus, paramObjTyp, paramSubTyp, "FREEZE"},
 			},
 		},
 	}
@@ -1144,9 +1629,9 @@ func (pm *PoolMonitor) requestCircuitData() (*IntelliCenterResponse, error) {
 }
 
 func (pm *PoolMonitor) processCircuitObject(obj ObjectData) {
-	name := obj.Params["SNAME"]
-	status := obj.Params["STATUS"]
-	subtype := obj.Params["SUBTYP"]
+	name := obj.Params[paramSName]
+	status := obj.Params[paramStatus]
+	subtype := obj.Params[paramSubTyp]
 	freezeEnabled := obj.Params["FREEZE"] == statusOn
 
 	if name == "" || status == "" {
@@ -1299,12 +1784,12 @@ func (pm *PoolMonitor) getThermalStatus() error {
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
+		Command:   cmdGetParamList,
 		Condition: "OBJTYP=HEATER",
 		ObjectList: []ObjectQuery{
 			{
-				ObjName: "INCR",
-				Keys:    []string{"SNAME", "STATUS", "SUBTYP", "OBJTYP"},
+				ObjName: objNameAll,
+				Keys:    []string{paramSName, paramStatus, paramSubTyp, paramObjTyp},
 			},
 		},
 	}
@@ -1343,12 +1828,12 @@ func (pm *PoolMonitor) getCircuitGroups() error {
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
+		Command:   cmdGetParamList,
 		Condition: "OBJTYP=CIRCGRP",
 		ObjectList: []ObjectQuery{
 			{
-				ObjName: "INCR",
-				Keys:    []string{"OBJTYP", "PARENT", "CIRCUIT", "ACT", "USE", "DLY", "LISTORD", "STATIC"},
+				ObjName: objNameAll,
+				Keys:    []string{paramObjTyp, paramParent, paramCircuit, paramAct, paramUse, "DLY", paramListOrd, "STATIC"},
 			},
 		},
 	}
@@ -1381,13 +1866,17 @@ func (pm *PoolMonitor) getCircuitGroups() error {
 }
 
 func (pm *PoolMonitor) processHeaterObject(obj ObjectData) {
-	name := obj.Params["SNAME"]
-	subtype := obj.Params["SUBTYP"]
-	status := obj.Params["STATUS"]
+	name := obj.Params[paramSName]
+	subtype := obj.Params[paramSubTyp]
+	status := obj.Params[paramStatus]
 
 	if name == "" || subtype == "" {
 		return
 	}
+
+	// Track every heater seen, so /command can resolve a heat-enable target without the
+	// caller having to know objnams.
+	pm.heaterObjects[obj.ObjName] = name
 
 	var heaterStatusValue int
 	var statusDescription string
@@ -1400,10 +1889,12 @@ func (pm *PoolMonitor) processHeaterObject(obj ObjectData) {
 		statusDescription = fmt.Sprintf("%s (Body: %s, HTMODE: %d)",
 			pm.getStatusDescription(heaterStatusValue), bodyInfo.BodyName, bodyInfo.HTMode)
 	} else {
-		// For non-referenced heaters, determine status by name matching with body heating status
-		heaterStatusValue = pm.calculateHeaterStatusFromName(name, status)
-		statusDescription = fmt.Sprintf("%s (Non-referenced, inferred from body status)",
-			pm.getStatusDescription(heaterStatusValue))
+		// No body has this heater as its heat source (HTSRC), so it cannot be heating. The
+		// heater object's own STATUS=ON only means the equipment is enabled: reading it as
+		// "heating" reported phantom heating whenever heat was switched off on a body.
+		heaterStatusValue = thermalStatusOff
+		statusDescription = fmt.Sprintf("%s (not assigned to a body, status %s)",
+			pm.getStatusDescription(heaterStatusValue), status)
 	}
 
 	// Update Prometheus metric
@@ -1443,44 +1934,21 @@ func (pm *PoolMonitor) calculateHeaterStatus(bodyInfo *BodyHeaterInfo, _ string)
 			return thermalStatusIdle // Idle (heater assigned, temperature within setpoints)
 		}
 		return thermalStatusOff // Off (temperature outside setpoints, heater not needed)
-	case htModeHeating:
-		return thermalStatusHeating // Heating (traditional gas heater)
-	case htModeHeatPumpHeating:
-		return thermalStatusHeating // Heating (heat pump heating mode)
-	case htModeHeatPumpCooling:
-		return thermalStatusCooling // Cooling (heat pump cooling mode)
+	case htModeHeater, htModeSolar, htModeHeatPump, htModeUltraTemp, htModeHybrid,
+		htModeMasterTemp, htModeMaxETherm, htModeETI250:
+		return thermalStatusHeating
+	case htModeUltraTempCool, htModeSolarCool:
+		return thermalStatusCooling
 	default:
-		return thermalStatusOff // Unknown mode, treat as off
+		log.Printf("Unknown HTMODE %d for body %s, reporting heater as off", bodyInfo.HTMode, bodyInfo.BodyName)
+		return thermalStatusOff
 	}
-}
-
-func (pm *PoolMonitor) calculateHeaterStatusFromName(heaterName, status string) int {
-	// For non-referenced heaters, try to match with body heating status
-	// Look for body names that might be associated with this heater
-	heaterNameLower := strings.ToLower(heaterName)
-
-	// Check if any body is currently heating and matches this heater's name
-	for bodyName, isHeating := range pm.bodyHeatingStatus {
-		if strings.Contains(heaterNameLower, bodyName) || strings.Contains(bodyName, heaterNameLower) {
-			if isHeating {
-				return thermalStatusHeating // Heating
-			}
-			return thermalStatusOff // Off
-		}
-	}
-
-	// If no body match found, use the heater's own status if available
-	if status == statusOn {
-		return thermalStatusHeating // Heating
-	}
-
-	return thermalStatusOff // Off
 }
 
 func (pm *PoolMonitor) getStatusDescription(status int) string {
 	switch status {
 	case 0:
-		return "off"
+		return stateOff
 	case 1:
 		return "heating"
 	case thermalStatusIdle:
@@ -1498,12 +1966,16 @@ func (pm *PoolMonitor) requestPumpData() (*IntelliCenterResponse, time.Duration,
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
+		Command:   cmdGetParamList,
 		Condition: "OBJTYP=PUMP",
 		ObjectList: []ObjectQuery{
 			{
-				ObjName: "INCR",
-				Keys:    []string{"SNAME", "STATUS", "RPM", "WATTS", "GPM", "SPEED"},
+				ObjName: objNameAll,
+				Keys:    []string{paramSName, paramStatus, paramRPM, paramPwr, paramGPM, paramSpeed},
+			},
+			{
+				ObjName: "PMP02",
+				Keys:    []string{paramSName, paramStatus, paramRPM, paramPwr, paramGPM, paramSpeed, paramObjTyp},
 			},
 		},
 	}
@@ -1533,28 +2005,51 @@ func (pm *PoolMonitor) requestPumpData() (*IntelliCenterResponse, time.Duration,
 }
 
 func (pm *PoolMonitor) processPumpObject(obj ObjectData, responseTime time.Duration) error {
-	name := obj.Params["SNAME"]
-	rpmStr := obj.Params["RPM"]
-	status := obj.Params["STATUS"]
+	name := obj.Params[paramSName]
+	rpmStr := obj.Params[paramRPM]
+	gpmStr := obj.Params[paramGPM]
+	wattsStr := obj.Params[paramPwr]
+	status := obj.Params[paramStatus]
 
-	if rpmStr == "" || name == "" {
+	if name == "" {
 		return nil
 	}
 
-	rpm, err := strconv.ParseFloat(rpmStr, 64)
-	if err != nil {
-		log.Printf("Failed to parse RPM %s for pump %s: %v", rpmStr, name, err)
-		return fmt.Errorf("failed to parse RPM %s for pump %s: %w", rpmStr, name, err)
+	if rpmStr != "" {
+		rpm, err := strconv.ParseFloat(rpmStr, 64)
+		if err != nil {
+			log.Printf("Failed to parse RPM %s for pump %s: %v", rpmStr, name, err)
+			return fmt.Errorf("failed to parse RPM %s for pump %s: %w", rpmStr, name, err)
+		}
+		pumpRPM.WithLabelValues(obj.ObjName, name).Set(rpm)
+		pm.trackPumpRPM(name, rpm, obj)
 	}
 
-	pumpRPM.WithLabelValues(obj.ObjName, name).Set(rpm)
-	pm.trackPumpRPM(name, rpm, obj)
-	pm.logPumpUpdate(name, obj.ObjName, rpm, status, responseTime)
+	if gpmStr != "" {
+		gpm, err := strconv.ParseFloat(gpmStr, 64)
+		if err != nil {
+			log.Printf("Failed to parse GPM %s for pump %s: %v", gpmStr, name, err)
+		} else {
+			pumpGPM.WithLabelValues(obj.ObjName, name).Set(gpm)
+		}
+	}
+
+	if wattsStr != "" {
+		watts, err := strconv.ParseFloat(wattsStr, 64)
+		if err != nil {
+			log.Printf("Failed to parse watts %s for pump %s: %v", wattsStr, name, err)
+		} else {
+			pumpWatts.WithLabelValues(obj.ObjName, name).Set(watts)
+		}
+	}
+
+	pm.logPumpUpdate(name, obj.ObjName, rpmStr, gpmStr, wattsStr, status, responseTime)
 	return nil
 }
 
-func (pm *PoolMonitor) logPumpUpdate(name, objName string, rpm float64, status string, responseTime time.Duration) {
-	pm.logIfNotListeningf("Updated pump RPM: %s (%s) = %.0f RPM (Status: %s) [ResponseTime: %v]", name, objName, rpm, status, responseTime)
+func (pm *PoolMonitor) logPumpUpdate(name, objName, rpmStr, gpmStr, wattsStr, status string, responseTime time.Duration) {
+	pm.logIfNotListeningf("Updated pump: %s (%s) = %s RPM, %s GPM, %s W (Status: %s) [ResponseTime: %v]",
+		name, objName, rpmStr, gpmStr, wattsStr, status, responseTime)
 }
 
 func (pm *PoolMonitor) IsHealthy(_ context.Context) bool {
@@ -1612,6 +2107,9 @@ func (pm *PoolMonitor) StartTemperaturePolling(ctx context.Context, interval tim
 }
 
 func (pm *PoolMonitor) performInitialPolling(ctx context.Context) {
+	pm.connMu.Lock()
+	defer pm.connMu.Unlock()
+
 	if err := pm.EnsureConnected(ctx); err != nil {
 		log.Printf("Failed to establish initial connection: %v", err)
 		return
@@ -1643,6 +2141,9 @@ func (pm *PoolMonitor) runPollingLoop(ctx context.Context, ticker *time.Ticker) 
 }
 
 func (pm *PoolMonitor) handlePollingTick(ctx context.Context) {
+	pm.connMu.Lock()
+	defer pm.connMu.Unlock()
+
 	// Check if we need to enter re-discovery mode (only if auto-discovery is enabled)
 	if !pm.disableAutoRediscovery && !pm.inRediscoveryMode && pm.consecutiveFailures >= pm.failureThreshold {
 		log.Printf("Connection failed %d times, entering re-discovery mode", pm.consecutiveFailures)
@@ -1724,7 +2225,9 @@ func (pm *PoolMonitor) attemptRediscovery(ctx context.Context) bool {
 	}
 
 	if discoveredIP == pm.intelliCenterIP {
-		log.Printf("Re-discovery found same IP (%s), connection issue may be temporary", discoveredIP)
+		log.Printf("Re-discovery found same IP (%s), reverting to normal reconnect", discoveredIP)
+		pm.inRediscoveryMode = false
+		pm.consecutiveFailures = 0
 		return false
 	}
 
@@ -1984,10 +2487,10 @@ func (pm *PoolMonitor) trackCircGrp(obj ObjectData) {
 
 	objName := obj.ObjName
 	newState := CircGrpState{
-		Active:  obj.Params["ACT"],
-		Use:     obj.Params["USE"],
-		Circuit: obj.Params["CIRCUIT"],
-		Parent:  obj.Params["PARENT"],
+		Active:  obj.Params[paramAct],
+		Use:     obj.Params[paramUse],
+		Circuit: obj.Params[paramCircuit],
+		Parent:  obj.Params[paramParent],
 	}
 
 	prevState, exists := pm.previousState.CircGrps[objName]
@@ -2042,12 +2545,12 @@ func (pm *PoolMonitor) getAllObjects() error {
 
 	req := IntelliCenterRequest{
 		MessageID: messageID,
-		Command:   "GetParamList",
+		Command:   cmdGetParamList,
 		Condition: "", // No filter - get everything
 		ObjectList: []ObjectQuery{
 			{
-				ObjName: "INCR",
-				Keys:    []string{"SNAME", "STATUS", "OBJTYP", "SUBTYP"},
+				ObjName: objNameAll,
+				Keys:    []string{paramSName, paramStatus, paramObjTyp, paramSubTyp},
 			},
 		},
 	}
@@ -2085,14 +2588,14 @@ func (pm *PoolMonitor) trackUnknownEquipment(obj ObjectData) {
 		return
 	}
 
-	objType := obj.Params["OBJTYP"]
-	name := obj.Params["SNAME"]
-	status := obj.Params["STATUS"]
-	subtype := obj.Params["SUBTYP"]
+	objType := obj.Params[paramObjTyp]
+	name := obj.Params[paramSName]
+	status := obj.Params[paramStatus]
+	subtype := obj.Params[paramSubTyp]
 
 	// Skip if already handled by specific equipment types
 	switch objType {
-	case "BODY", "PUMP", "CIRCUIT", "HEATER", "CIRCGRP":
+	case objTypeBody, objTypePump, objTypeCircuit, objTypeHeater, objTypeCircGrp:
 		return // Already tracked by specific handlers
 	case "":
 		return // No object type, skip
@@ -2108,6 +2611,8 @@ func (pm *PoolMonitor) trackUnknownEquipment(obj ObjectData) {
 	if subtype != "" {
 		trackingValue = fmt.Sprintf("%s/%s:%s", objType, subtype, status)
 	}
+
+	pm.outputRawObjectData(obj)
 
 	prevValue, exists := pm.previousState.UnknownEquip[obj.ObjName]
 
@@ -2145,11 +2650,12 @@ func createMetricsHandler(registry *prometheus.Registry, _ *PoolMonitor) http.Ha
 }
 
 type appConfig struct {
-	intelliCenterIP   string
-	intelliCenterPort string
-	httpPort          string
-	listenMode        bool
-	pollInterval      time.Duration
+	intelliCenterIP        string
+	intelliCenterPort      string
+	httpPort               string
+	listenMode             bool
+	pollInterval           time.Duration
+	ipExplicitlyConfigured bool // true when --ic-ip / PENTAMETER_IC_IP was provided
 }
 
 type commandLineFlags struct {
@@ -2242,11 +2748,12 @@ func parseCommandLineFlags() *appConfig {
 	handleEarlyExitFlags(flags)
 
 	return &appConfig{
-		intelliCenterIP:   resolveIntelliCenterIP(*flags.intelliCenterIP),
-		intelliCenterPort: *flags.intelliCenterPort,
-		httpPort:          *flags.httpPort,
-		listenMode:        *flags.listenMode,
-		pollInterval:      determinePollInterval(*flags.pollInterval, *flags.listenMode),
+		intelliCenterIP:        resolveIntelliCenterIP(*flags.intelliCenterIP),
+		intelliCenterPort:      *flags.intelliCenterPort,
+		httpPort:               *flags.httpPort,
+		listenMode:             *flags.listenMode,
+		pollInterval:           determinePollInterval(*flags.pollInterval, *flags.listenMode),
+		ipExplicitlyConfigured: *flags.intelliCenterIP != "",
 	}
 }
 
@@ -2263,20 +2770,32 @@ func logStartupMessage(cfg *appConfig) {
 func createPrometheusRegistry() *prometheus.Registry {
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(poolTemperature)
-	registry.MustRegister(airTemperature)
+	registry.MustRegister(bodyHeatStatus)
+	registry.MustRegister(sensorTemperature)
 	registry.MustRegister(connectionFailure)
 	registry.MustRegister(lastRefreshTimestamp)
 	registry.MustRegister(pumpRPM)
+	registry.MustRegister(pumpGPM)
+	registry.MustRegister(pumpWatts)
 	registry.MustRegister(circuitStatus)
 	registry.MustRegister(thermalStatus)
 	registry.MustRegister(thermalLowSetpoint)
 	registry.MustRegister(thermalHighSetpoint)
 	registry.MustRegister(featureStatus)
+	registry.MustRegister(chemPH)
+	registry.MustRegister(chemORP)
+	registry.MustRegister(chemSalt)
+	registry.MustRegister(chemQuality)
+	registry.MustRegister(chemAlarm)
+	registry.MustRegister(valvePosition)
+	registry.MustRegister(scheduleEnabled)
 	return registry
 }
 
 func setupHTTPEndpoints(registry *prometheus.Registry, monitor *PoolMonitor, httpPort string) {
 	http.Handle("/metrics", createMetricsHandler(registry, monitor))
+	http.HandleFunc("/command", monitor.handleCommand)
+	http.HandleFunc("/debug/params", monitor.handleDebugParams)
 	http.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		if _, err := w.Write([]byte("OK")); err != nil {
@@ -2296,16 +2815,23 @@ func main() {
 
 	registry := createPrometheusRegistry()
 	monitor := NewPoolMonitor(cfg.intelliCenterIP, cfg.intelliCenterPort, cfg.listenMode)
+	if cfg.ipExplicitlyConfigured {
+		// mDNS re-discovery cannot find the controller at its configured static IP — skip it
+		// and let EnsureConnected retry the known address directly on each poll tick.
+		monitor.disableAutoRediscovery = true
+	}
 	ctx := context.Background()
 
-	if err := monitor.Connect(ctx); err != nil {
-		log.Fatalf("Failed to connect to IntelliCenter: %v", err)
-	}
 	defer func() {
 		if err := monitor.Close(); err != nil {
 			log.Printf("Error closing monitor: %v", err)
 		}
 	}()
+
+	if err := monitor.Connect(ctx); err != nil {
+		log.Printf("Initial connection to IntelliCenter failed: %v — metrics will be empty until reconnected", err)
+		connectionFailure.Set(1)
+	}
 
 	// Start mDNS advertisement so pentameter can be discovered on the network
 	adv, err := StartMDNSAdvertiser(cfg.httpPort, false)
